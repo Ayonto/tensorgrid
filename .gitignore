@@ -1,0 +1,28 @@
+# ── secrets / env ──  (keep .env out of git — it holds the TiDB password)
+.env
+*.env.local
+backend/.env
+
+# ── python ──
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# ── local databases / scratch ──
+*.db
+_*.db
+*.sqlite3
+
+# ── OS / editor ──
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# ── frontend ──
+node_modules/
+dist/

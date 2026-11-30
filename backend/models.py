@@ -1,0 +1,222 @@
+"""The shared TensorGrid database schema.
+
+Every member's project carries this same file — it defines the one agreed
+database (hosted on TiDB Cloud) that the whole team shares from day one. Money
+is DECIMAL(12,2) in BDT; enum-like columns use short strings documented inline.
+"""
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+)
+from sqlalchemy.orm import relationship
+
+from database import Base
+
+
+class User(Base):
+    """A person. Everyone is a Researcher; Host/Admin are added capabilities."""
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
+    google_sub = Column(String(255), unique=True, nullable=True)
+    email = Column(String(255), unique=True, nullable=False)
+    full_name = Column(String(150), nullable=False)
+    avatar_url = Column(String(500), nullable=True)
+    phone = Column(String(30), nullable=True)
+    home_address = Column(String(300), nullable=True)
+    date_of_birth = Column(String(20), nullable=True)
+
+    is_researcher = Column(Boolean, default=True, nullable=False)
+    is_host = Column(Boolean, default=False, nullable=False)
+    is_admin = Column(Boolean, default=False, nullable=False)
+
+    status = Column(String(20), default="active", nullable=False)  # active|host_review|suspended|deactivated
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    wallet = relationship("Wallet", back_populates="user", uselist=False)
+    nodes = relationship("Node", back_populates="host", foreign_keys="Node.host_id")
+
+
+class HostVerificationRequest(Base):
+    """Submitted by a researcher who wants Host mode; reviewed by an admin."""
+    __tablename__ = "host_verification_requests"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    legal_name = Column(String(150), nullable=False)
+    national_id = Column(String(30), nullable=False)
+    phone = Column(String(30), nullable=True)
+    home_address = Column(String(300), nullable=True)
+    date_of_birth = Column(String(20), nullable=True)
+    nid_photo_url = Column(String(500), nullable=True)
+    payout_method = Column(String(30), nullable=False)     # bKash | Nagad | Bank transfer
+    payout_account = Column(String(60), nullable=False)
+    status = Column(String(20), default="pending", nullable=False)  # pending|approved|rejected
+    reject_reason = Column(String(300), nullable=True)
+    submitted_at = Column(DateTime, default=datetime.utcnow)
+    reviewed_at = Column(DateTime, nullable=True)
+    reviewed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+
+class Wallet(Base):
+    """One BDT wallet per user, shared across Researcher and Host modes."""
+    __tablename__ = "wallets"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=False)
+    balance = Column(Numeric(12, 2), default=0, nullable=False)    # spendable
+    reserved = Column(Numeric(12, 2), default=0, nullable=False)   # held in escrow
+    currency = Column(String(10), default="BDT", nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", back_populates="wallet")
+    transactions = relationship("Transaction", back_populates="wallet")
+
+
+class Transaction(Base):
+    """Immutable ledger entry. One row per money movement."""
+    __tablename__ = "transactions"
+
+    id = Column(Integer, primary_key=True)
+    wallet_id = Column(Integer, ForeignKey("wallets.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    type = Column(String(20), nullable=False)              # topup|escrow|charge|refund|earning|payout
+    amount = Column(Numeric(12, 2), nullable=False)        # signed
+    balance_after = Column(Numeric(12, 2), nullable=False)
+    status = Column(String(20), default="settled", nullable=False)  # held|settled|verified|pending|failed
+    reference = Column(String(200), nullable=True)
+    rental_id = Column(Integer, nullable=True)
+    gateway_ref = Column(String(100), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    wallet = relationship("Wallet", back_populates="transactions")
+
+
+class Node(Base):
+    """A compute machine a host lists on the marketplace."""
+    __tablename__ = "nodes"
+
+    id = Column(Integer, primary_key=True)
+    host_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    gpu_model = Column(String(100), nullable=False)
+    vram_gb = Column(Integer, nullable=False)
+    cpu_model = Column(String(100), nullable=False)
+    cpu_cores = Column(Integer, nullable=False)
+    system_ram_gb = Column(Integer, nullable=False)
+    storage = Column(String(100), nullable=True)
+    python_versions = Column(JSON, nullable=False, default=list)
+    hourly_rate = Column(Numeric(12, 2), nullable=False)
+    temperature_limit_c = Column(Integer, nullable=True)
+    accept_new_rentals = Column(Boolean, default=True, nullable=False)
+    status = Column(String(20), default="offline", nullable=False)  # online|busy|offline|flagged
+    cuda_version = Column(String(20), nullable=True)
+    driver_version = Column(String(40), nullable=True)
+    agent_api_key = Column(String(80), nullable=True)
+    sessions_count = Column(Integer, default=0)
+    interrupted_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    host = relationship("User", back_populates="nodes", foreign_keys=[host_id])
+
+
+class Rental(Base):
+    """A researcher's reservation of a node for N whole hours at a locked rate."""
+    __tablename__ = "rentals"
+
+    id = Column(Integer, primary_key=True)
+    node_id = Column(Integer, ForeignKey("nodes.id"), nullable=False)
+    renter_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    hours = Column(Integer, nullable=False)
+    locked_rate = Column(Numeric(12, 2), nullable=False)
+    max_cost = Column(Numeric(12, 2), nullable=False)
+    status = Column(String(20), default="requested", nullable=False)  # requested|active|completed|cancelled|interrupted
+    start_mode = Column(String(20), default="now", nullable=False)
+    started_at = Column(DateTime, nullable=True)
+    ends_at = Column(DateTime, nullable=True)
+    used_minutes = Column(Integer, default=0)
+    actual_cost = Column(Numeric(12, 2), default=0)
+    escrow_txn_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class Job(Base):
+    """A training run (the 'run spec') executed inside an active rental."""
+    __tablename__ = "jobs"
+
+    id = Column(Integer, primary_key=True)
+    rental_id = Column(Integer, ForeignKey("rentals.id"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    name = Column(String(120), nullable=False)
+    workspace_drive_folder = Column(String(300), nullable=True)
+    entry_command = Column(String(300), nullable=False)
+    arguments = Column(String(500), nullable=True)
+    python_version = Column(String(20), nullable=True)
+    dependency_file = Column(String(100), nullable=True)
+    output_dir = Column(String(120), default="outputs")
+    checkpoint_dir = Column(String(120), default="checkpoints")
+    status = Column(String(20), default="draft", nullable=False)  # draft|queued|running|completed|interrupted|failed
+    billed_cost = Column(Numeric(12, 2), default=0)
+    duration_seconds = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+
+
+class Complaint(Base):
+    """An issue reported by a researcher or host; triaged by an admin."""
+    __tablename__ = "complaints"
+
+    id = Column(Integer, primary_key=True)
+    from_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    about_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    about_node_id = Column(Integer, ForeignKey("nodes.id"), nullable=True)
+    subject = Column(String(200), nullable=False)
+    body = Column(Text, nullable=True)
+    type = Column(String(20), default="other", nullable=False)   # billing|host|specs|drive|other
+    status = Column(String(20), default="open", nullable=False)  # open|in_review|resolved
+    created_at = Column(DateTime, default=datetime.utcnow)
+    resolved_at = Column(DateTime, nullable=True)
+    resolved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+
+class UserSession(Base):
+    """One signed-in browser/device. Only a SHA-256 hash of the token is stored."""
+    __tablename__ = "user_sessions"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token_hash = Column(String(64), unique=True, nullable=False)
+    method = Column(String(20), default="google", nullable=False)   # google | dev
+    user_agent = Column(String(300), nullable=True)
+    ip_address = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_seen_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+
+
+class WorkspaceViolation(Base):
+    """F3: a file access a job tried outside its isolated folder (blocked)."""
+    __tablename__ = "workspace_violations"
+
+    id = Column(Integer, primary_key=True)
+    node_id = Column(Integer, ForeignKey("nodes.id"), nullable=False, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=True, index=True)
+    operation = Column(String(30), nullable=False)       # open | listdir | remove | spawn | ...
+    attempted_path = Column(String(500), nullable=False)
+    reason = Column(String(200), nullable=False)
+    job_stopped = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)

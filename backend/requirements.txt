@@ -1,0 +1,13 @@
+# TensorGrid — shared backend dependencies (all three member apps)
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+SQLAlchemy==2.0.36
+PyMySQL==1.1.1
+cryptography==43.0.3        # required by PyMySQL for TiDB's sha2 auth + TLS
+python-dotenv==1.0.1
+pydantic==2.10.3
+email-validator==2.2.0     # for pydantic EmailStr (account email validation)
+google-auth==2.36.0         # verifies Google sign-in ID tokens (Member-3's Google OAuth)
+requests==2.32.3            # transport google-auth uses to fetch Google's public keys
+pytest==8.3.4               # tests (python -m pytest)
+httpx==0.28.1               # FastAPI TestClient
