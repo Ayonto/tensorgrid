@@ -1,140 +1,111 @@
-# TensorGrid — Module 1 setup guide
+# TensorGrid local setup
 
-Module 1 = **F1** GPU Marketplace & Compute Nodes (Md. Shakibul Islam) ·
-**F2** Role-Based Access Control & Accounts (Junaed Ahmed) ·
-**F3** Secure Workspace Isolation (Mehedi Hasan).
+Run the merged project with the browser on **localhost:5173** and the API on **localhost:8000**. The examples use Windows PowerShell. Start at the repository root unless a step specifies another folder.
 
-| Copy | Who | API port | Web port | Module-1 code |
-|---|---|---|---|---|
-| `TensorGrid/` | merged app | 8000 | 5173 | F1 + F2 + F3 |
-| `TensorGrid-SHA/` | Md. Shakibul Islam | 1399 | 5399 | F1 (`routers/nodes.py`, `frontend/src/features/marketplace/`) |
-| `TensorGrid-MEH/` | Mehedi Hasan | 1352 | 5352 | F3 (`routers/workspace.py`, `agent/`, `frontend/src/features/workspace/`) |
-| `TensorGrid-JUNU/` | Junaed Ahmed | 1371 | 5371 | F2 (`routers/accounts.py`, `routers/admin.py`, `frontend/src/features/accounts/`) + Google sign-in |
+[Project overview](../README.md) · [Sign-in options](#choose-a-sign-in-method) · [Troubleshooting](#troubleshooting)
 
-Every copy also has the **shared core**: database models, sign-in (`routers/auth.py`,
-`deps.py`) and the app shell (`frontend/src/core/`). All copies use the same TiDB database.
+## Install dependencies
 
----
+Use Python 3.11, 3.12, or 3.13 and Node.js with npm (Node 22 is one option). Install the backend packages with the same Python interpreter you’ll use to start the API. If you use a virtual environment, activate it in each Python terminal first.
 
-## 1. Run it (any copy)
+```powershell
+python -m pip install -r backend/requirements.txt
+npm.cmd --prefix frontend ci
+```
 
-```bash
-# terminal 1 — API
+## Configure the database
+
+The API reads `backend/.env` at startup. Keep your working configuration on an existing checkout. On a fresh checkout, this command creates the file only if it is missing.
+
+```powershell
+if (-not (Test-Path backend/.env)) {
+    Copy-Item backend/.env.example backend/.env
+}
+```
+
+**Team database (TiDB).** Set `DATABASE_URL` to the team’s SQLAlchemy connection string and keep `DB_SSL=true`. The database named in the URL must already exist. FastAPI creates missing tables when it starts. If your cluster requires a specific certificate authority, set `DB_SSL_CA` to the certificate file path. Keep credentials in the Git-ignored `backend/.env`.
+
+**Local database (SQLite).** For a self-contained demo, use these settings in your local `backend/.env`. Starting the API and running the seed script from `backend` makes both use the same database file.
+
+```dotenv
+DATABASE_URL=sqlite:///./tensorgrid.db
+DB_SSL=false
+DEV_LOGIN=true
+```
+
+**Optional sample data.** On a development database, run the following from the repository root. The seed adds sample accounts, wallets, an online RTX 4090, and an offline RTX 3060. It skips insertion if the seeded admin already exists.
+
+```powershell
 cd backend
-pip install -r requirements.txt
-uvicorn main:app --reload --port 8000        # 1399 / 1352 / 1371 in member copies
+python seed.py
+```
 
-# terminal 2 — web app
+## Choose a sign-in method
+
+### Google sign-in
+
+If the team already has a Google web client, reuse its client ID. Each teammate sets `GOOGLE_CLIENT_ID` to that value in their own `backend/.env` and restarts the API. Everyone can use the same registered localhost address from their own computer.
+
+1. In the team’s Google Cloud project, open **Google Auth Platform → Clients** and select the **Web application** client. For a new project, configure **Branding** and **Audience**, then create a web client. [Google Auth Platform clients](https://console.cloud.google.com/auth/clients)
+2. Under **Authorized JavaScript origins**, add `http://localhost` and `http://localhost:5173` as separate entries. Save. TensorGrid receives the credential through a JavaScript callback. [Google’s web client setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
+3. For a team using personal Gmail accounts, choose **External** under **Audience**. Google permits basic Sign in with Google during testing without listing each teammate as a test user. **Internal** limits sign-in to accounts in the project’s organization. [Google’s audience rules](https://support.google.com/cloud/answer/15549945?hl=en)
+4. Open the [web app](http://localhost:5173) and sign in. A new Google account starts as a **Researcher**. To list a GPU, open **Account → Capabilities**, apply to become a host, and have an administrator review the request under **Admin → Users**.
+
+### Developer sign-in
+
+For a local demo, set `DEV_LOGIN=true`, seed the development database, and restart FastAPI. Choose **Shahriar Rahman** to browse as a researcher, **Rafiq Hasan** to manage the seeded GPUs, or **Platform Admin** to review users. Setting `DEV_LOGIN=false` disables developer sign-in and the development-only `X-User-Id` header. Use that setting on publicly accessible deployments.
+
+## Start the app
+
+Start each terminal at the repository root and keep both running.
+
+**Terminal 1 · API**
+
+```powershell
+cd backend
+python -m uvicorn main:app --reload --port 8000
+```
+
+**Terminal 2 · Web app**
+
+```powershell
 cd frontend
-npm install
-npm run dev                                   # opens on the web port in the table
+npm.cmd run dev
 ```
 
-Open `http://localhost:<web port>` — always **localhost**, not 127.0.0.1 (Google sign-in
-only accepts the exact origins you register).
+| Open | Expected result |
+| --- | --- |
+| [Web app](http://localhost:5173) | Sign-in page, or your active role’s home page if you already have a session |
+| [API health](http://localhost:8000/health) | `{"status":"ok"}` from FastAPI |
+| [Web-to-API health](http://localhost:5173/api/health) | The same response through Vite’s development proxy |
+| [API docs](http://localhost:8000/docs) | The merged API’s endpoints, request schemas, and responses |
 
-Without Google configured you can still sign in: with `DEV_LOGIN=true` in `backend/.env`
-the sign-in page lists the seeded users (Platform Admin, Shahriar, Rafiq the host, …).
+## Try the merged features
 
-## 2. `backend/.env` — what each setting does
+- **Marketplace and nodes.** Browse **Researcher → Marketplace**, filter by available GPUs, and open a listing for specs and hourly pricing. Switch to **Host → My Nodes** with a host account to register, edit, or remove a machine.
+- **Wallet, rental, and job APIs.** In a seeded local database, sign in as Shahriar and use his funded wallet. Find an available GPU with `GET /nodes?online_only=true`, reserve it with `POST /rentals`, then use the active rental’s ID with `POST /jobs`. The [integration test](../backend/tests/test_rental_jobs.py) shows complete example requests.
+- **Postman authentication.** Send the TensorGrid session token returned by `POST /auth/google` or `POST /auth/dev-login` as `Authorization: Bearer <token>`. For the original assignment examples, developer mode also accepts `X-User-Id` with a user ID printed by the seed script. The default session lifetime is seven days, configurable with `SESSION_DAYS`.
+- **Workspace activity.** From the repository root, run the command below for an offline sandbox demo. To see its events in **Host → Workspace Security**, add `--api http://localhost:8000 --key "<node-key>"` using a development node’s key from **My Nodes**.
 
-```ini
-DATABASE_URL=mysql+pymysql://…            # shared TiDB connection (already set)
-DB_SSL=true
-GOOGLE_CLIENT_ID=xxxx.apps.googleusercontent.com   # from step 3 — same value in every copy
-DEV_LOGIN=true        # local only: developer sign-in + X-User-Id header for Postman
-SESSION_DAYS=7        # how long a sign-in lasts
+```powershell
+python agent/demo_sandbox.py
 ```
 
-`.env` is git-ignored. The Google **client ID is not a secret** (it is visible in the
-browser), so share it with the team in your group chat. No client secret is used.
+## Run tests and build
 
----
+From the repository root, run the API tests, the host-agent tests, and the production frontend build. The API tests use a temporary SQLite database. The build output goes to `frontend/dist`.
 
-## 3. Google sign-in — Junaed Ahmed (Member-3) sets this up once
-
-1. Go to <https://console.cloud.google.com/> → project picker → **New project** →
-   name it `TensorGrid` → Create, and select it.
-2. Left menu → **Google Auth Platform** (older UI: *APIs & Services → OAuth consent screen*)
-   → **Get started**:
-   - App name `TensorGrid`, user support email = your Gmail
-   - Audience: **External**
-   - Contact email = your Gmail → agree → **Create**.
-3. **Audience** → *Test users* → **Add users** → add the Gmail addresses of all three
-   members (and the course instructor if they will try it). While the app is in
-   *Testing*, only these accounts can sign in.
-4. **Clients** (older UI: *Credentials → Create credentials → OAuth client ID*) →
-   **Create client**:
-   - Application type: **Web application**, name `TensorGrid web`
-   - **Authorized JavaScript origins** — add all of these:
-     ```
-     http://localhost
-     http://localhost:5173
-     http://localhost:5399
-     http://localhost:5352
-     http://localhost:5371
-     ```
-   - Authorized redirect URIs: leave empty (the Google button returns the sign-in token directly).
-   - **Create** → copy the **Client ID** (ends in `.apps.googleusercontent.com`).
-5. Paste it as `GOOGLE_CLIENT_ID=` in `backend/.env` of **all four copies**, restart each
-   backend, and send it to the team.
-6. Make your real Google account an administrator (admin rights can only come from an
-   existing admin):
-   1. Sign in once with **Continue with Google** (this creates your account as a Researcher).
-   2. Sign out, sign in as **Platform Admin** under *Developer sign-in*.
-   3. Top bar → **Admin** → **Users** tab → your account → **Make admin**.
-
-Origin changes can take a few minutes to apply. If the Google button says
-*"origin is not allowed"*, check the exact origin (port included) in step 4.
-
-### What the other members need to do now
-- **Md. Shakibul Islam** and **Mehedi Hasan**: just paste the client ID Junaed shares into
-  your own `backend/.env` and restart. Your own external APIs (Gemini, SSLCommerz) are
-  used by Module 2/3 features and are **not needed for Module 1**.
-
----
-
-## 4. Trying each feature
-
-**F1 Marketplace (Researcher):** Marketplace → filter by minimum VRAM / maximum price /
-available-now, sort by price or VRAM → open a node for its full specs and host reliability.
-**F1 My Nodes (Host):** sign in as a host (Rafiq), switch the top bar to **Host** →
-*My Nodes* → register / edit / remove a node; each node gets a worker-agent API key.
-
-**F2 Accounts:** avatar menu → *Account*: Profile (name, phone, address), Security
-(sign-in method, active sessions, sign out other devices, deactivate), Capabilities
-(become a host → admin approves under **Admin → Users**; admins can also grant
-or remove Host/Admin and suspend / reactivate / deactivate accounts). Pages and API calls
-a user's capability doesn't allow are refused with a message.
-
-**F3 Workspace isolation:** the host-side sandbox is in `agent/`. Run the demo with a
-node's key (copy it from *My Nodes*):
-
-```bash
-cd agent
-python demo_sandbox.py --key tg_live_demo0001 --api http://localhost:8000
+```powershell
+python -m pytest backend/tests -q
+python -m pytest agent -q
+npm.cmd --prefix frontend run build
 ```
 
-It creates the job's folder, rejects a `..` path in the run spec, runs a job that tries
-to read the host's files directly and through a link, stops it after 3 blocked attempts,
-reports them to the platform and deletes the folder. They then appear in the web app under
-**Host → Workspace Security**.
+## Troubleshooting
 
-## 5. Tests
-
-```bash
-cd backend && python -m pytest        # API tests on a temporary SQLite DB (never touches TiDB)
-cd agent && python -m pytest          # F3 sandbox tests (merged copy + Mehedi's copy)
-```
-
-## 6. API changes since Assignment 3 (Postman)
-
-- Real requests now send `Authorization: Bearer <token>` (from `POST /auth/google` or,
-  in development, `POST /auth/dev-login {"user_id": 2}`).
-- With `DEV_LOGIN=true` the old `X-User-Id` header still works, so the Assignment-3
-  Postman collections run unchanged.
-- New: `/auth/*` (config, google, dev-login, me, logout), `/accounts/sessions*`,
-  `/admin/users/{id}/capabilities`, `/admin/users/{id}/deactivate`,
-  `POST /agent/violations` (worker agent, `X-Agent-Key` header), `GET /workspace/violations`.
-- `GET /nodes` gained `sort=price_asc|price_desc|vram_desc|vram_asc` and returns
-  `host_reliability`; `POST /accounts` (account without Google) now only works in dev mode.
+| Symptom | What to check |
+| --- | --- |
+| Google shows `Error 400: origin_mismatch` | Compare the browser’s scheme, hostname, and port with the origins on the client named by `GOOGLE_CLIENT_ID`. Open `http://localhost:5173` if that is the registered origin. |
+| The web app opens but API requests fail | Open the direct API health link first, then the proxied link above. If only the proxy fails, compare the running API port with `BACKEND_PORT` in [Vite configuration](../frontend/vite.config.js). |
+| The API exits at startup with a database error | Check `DATABASE_URL` and `DB_SSL` for your chosen database. For TiDB, also check network access and that the database exists. Restart the API after changing settings. |
+| Developer sign-in has no users | Check that `DEV_LOGIN=true`, then run the seed script against the same development database used by the API. |

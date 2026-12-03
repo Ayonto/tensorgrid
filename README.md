@@ -1,50 +1,65 @@
-# TensorGrid — working copy of Junaed Ahmed (23301371)
+# TensorGrid
 
-My machine's copy of the TensorGrid project. A normal single-developer backend
-with **only my features**; the shared database ties the team together.
+TensorGrid is a GPU rental marketplace built for CSE471 project, BRAC University. Hosts list machines with their hardware specs, supported Python versions, and hourly rates in BDT. Researchers compare GPUs, reserve compute time, and submit a training job against an active rental.
 
-- **F2** — Role-Based Access Control & Multi-Capability Accounts
-- **F12** — Administration & Platform Monitoring
-- Server **port 1371** (last four digits of my student id)
+[Quick start](#run-locally) · [Web app](http://localhost:5173) · [Interactive API docs](http://localhost:8000/docs)
 
-## Module 1 — my feature: F2 RBAC & Multi-Capability Accounts (+ Google sign-in)
+## What you can do
 
-- I own the **Google OAuth** setup — follow section 3 of [docs/MODULE1_SETUP.md](docs/MODULE1_SETUP.md)
-  and share the client ID with the team.
-- API: `backend/routers/accounts.py` (profile, sessions, become-host, deactivate) and
-  `backend/routers/admin.py` (approve/reject hosts, change capabilities, suspend /
-  reactivate / deactivate) · tests: `backend/tests/test_f2_accounts.py`
-- Web: `frontend/src/features/accounts/` (Account: Profile / Security / Capabilities,
-  Become a host, Admin → Users)
+| Area | Available today | Where to start |
+| --- | --- | --- |
+| Marketplace & nodes | Filter GPUs by VRAM, price, or availability. Inspect host reliability and register or edit your own machines. | **Researcher → Marketplace** or **Host → My Nodes** |
+| Accounts & administration | Sign in with Google, manage sessions, apply to host, and review host applications. | **Account** or **Admin → Users** |
+| Workspace isolation | Run the host-side sandbox demo and inspect blocked file access reported by a node. | **Host → Workspace Security** |
+| Wallets & rentals | Fund a sandbox wallet, reserve a GPU at a locked hourly rate, and settle the rental. | API routes under `/wallet` and `/rentals` |
+| Jobs | Create a run specification for an active rental and track its status from draft or queue through completion. | API routes under `/jobs` |
 
-Run: `cd backend && uvicorn main:app --reload --port 1371` and
-`cd frontend && npm install && npm run dev` → <http://localhost:5371>.
+For a worked example that connects these features, the [rental-to-job integration test](backend/tests/test_rental_jobs.py) registers a host’s GPU, funds a researcher’s wallet, rents the GPU, and launches a job.
 
-## backend/ layout (a normal FastAPI project)
+## Run locally
 
-```
-backend/
-├── config.py  database.py  deps.py
-├── models.py                            # the SHARED schema (same file the whole team uses)
-├── schemas.py                           # my request/response models
-├── routers/  accounts.py  admin.py      # my endpoints (+ user-facing complaints)
-├── main.py                              # runs my app on port 1371
-├── seed.py  requirements.txt  .env
-```
+### First checkout
 
-## Run
+With Python 3.11–3.13 and Node.js with npm installed, run these commands from the repository root in PowerShell. They install dependencies and, on a fresh checkout, create a local SQLite demo with sample users and GPU listings.
 
-```bash
+```powershell
+npm.cmd --prefix frontend ci
 cd backend
-pip install -r requirements.txt
-# .env already points at the shared TiDB cluster.
-# one-time, in the TiDB SQL editor:  CREATE DATABASE tensorgrid;
-python seed.py                 # optional sample data; prints X-User-Id values
-uvicorn main:app --reload --port 1371
+python -m pip install -r requirements.txt
+if (-not (Test-Path .env)) {
+    @('DATABASE_URL=sqlite:///./tensorgrid.db', 'DB_SSL=false', 'DEV_LOGIN=true') | Set-Content -Encoding ascii .env
+    python seed.py
+}
 ```
 
-Swagger: <http://localhost:1371/docs>. Auth: `Authorization: Bearer <token>` (or `X-User-Id: <id>` while `DEV_LOGIN=true`).
+For TiDB and Google sign-in, use the settings in the [environment template](backend/.env.example). Keep database credentials in your local `backend/.env`.
 
-- `POST /accounts` is the OAuth-callback stand-in that mints users (its returned
-  `id` is your `X-User-Id`); `/admin/*` needs an Admin user (seed makes id 1 admin).
-- `docs/` my API reference · `design/` my mockups · shared TiDB DB · `.env` git-ignored.
+### Start the servers
+
+Open two PowerShell terminals at the repository root.
+
+**Terminal 1 · FastAPI**
+
+```powershell
+cd backend
+python -m uvicorn main:app --reload --port 8000
+```
+
+**Terminal 2 · React**
+
+```powershell
+cd frontend
+npm.cmd run dev
+```
+
+Open the [web app](http://localhost:5173). In the seeded demo, choose **Shahriar Rahman** under developer sign-in to browse the marketplace, or **Rafiq Hasan** to manage the sample GPUs. The [proxied health endpoint](http://localhost:5173/api/health) should return `{"status":"ok"}`.
+
+## How the pieces fit
+
+```mermaid
+flowchart LR
+    Web["React web app · 5173"] -->|"Vite proxies /api"| API["FastAPI · 8000"]
+    Agent["Host workspace agent"] -->|"Reports blocked access"| API
+    API -->|"SQLAlchemy"| DB[("TiDB")]
+```
+
