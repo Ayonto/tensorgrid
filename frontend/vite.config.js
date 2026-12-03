@@ -3,8 +3,8 @@ import react from '@vitejs/plugin-react'
 
 // This copy's ports. The browser only talks to the UI port; /api/* is proxied
 // to the FastAPI backend, so there are no CORS issues and no API URL to configure.
-const FRONTEND_PORT = 5399
-const BACKEND_PORT = 1399
+const FRONTEND_PORT = 5352
+const BACKEND_PORT = 1352
 
 export default defineConfig({
   plugins: [react()],
