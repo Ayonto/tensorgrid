@@ -1,10 +1,10 @@
-"""TensorGrid backend — this developer's project (Mehedi Hasan · 23301352).
+"""TensorGrid backend — this developer's project (Junaed Ahmed · 23301371).
 
-Features in this project:  F7 Wallet, Escrow & Billing · F11 Rentals & Fixed Hourly Pricing.
-Runs on port 1352 (last four digits of the student id).
+Features in this project:  F2 Accounts & RBAC · F12 Administration & Platform Monitoring.
+Runs on port 1371 (last four digits of the student id).
 
 Run from this backend/ folder:
-    uvicorn main:app --reload --port 1352
+    uvicorn main:app --reload --port 1371
 or:
     python main.py
 """
@@ -18,23 +18,23 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from database import Base, engine
 import models  # noqa: F401
-from routers import auth, rentals, wallet, workspace
+from routers import accounts, admin, auth
 
-PORT = 1352
+PORT = 1371
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="TensorGrid API — Wallet & Rentals (F7, F11)", version="1.0.0")
+app = FastAPI(title="TensorGrid API — Accounts & Admin (F2, F12)", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.include_router(auth.router)
-app.include_router(wallet.router)
-app.include_router(rentals.router)
-app.include_router(workspace.router)
+app.include_router(accounts.router)
+app.include_router(admin.router)
+app.include_router(admin.complaints_router)
 
 
 @app.get("/", tags=["meta"])
 def root():
-    return {"service": "TensorGrid API", "features": ["F3 Workspace Isolation", "F7 Wallet & Billing", "F11 Rentals & Pricing"],
+    return {"service": "TensorGrid API", "features": ["F2 Accounts & RBAC", "F12 Administration"],
             "docs": "/docs", "port": PORT}
 
 
