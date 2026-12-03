@@ -1,25 +1,7 @@
 # TensorGrid — working copy of Mehedi Hasan (23301352)
 
-My machine's copy of the TensorGrid project. A normal single-developer backend
-with **only my features**; the shared database ties the team together.
 
-- **F7** — Wallet, Escrow & Compute Billing
-- **F11** — GPU Rentals & Fixed Hourly Pricing
-- Server **port 1352** (last four digits of my student id)
 
-## Module 1 — my feature: F3 Secure Workspace Isolation
-
-- Host side: `agent/sandbox.py` (one folder per job, path checks for `..` / absolute /
-  link escapes, folder wiped after the job) + `agent/guard_boot.py` (blocks the running
-  job's file access outside its folder and starting other programs) · tests: `agent/test_sandbox.py`
-  · demo: `python agent/demo_sandbox.py --key <node key> --api http://localhost:1352`
-- API: `backend/routers/workspace.py` (agent reports blocked accesses, 3 stop the job;
-  hosts/researchers list them) · tests: `backend/tests/test_f3_workspace.py`
-- Web: `frontend/src/features/workspace/` (Host → Workspace Security)
-
-Run: `cd backend && uvicorn main:app --reload --port 1352` and
-`cd frontend && npm install && npm run dev` → <http://localhost:5352> (sign in as a host, e.g. Rafiq).
-Setup: [docs/MODULE1_SETUP.md](docs/MODULE1_SETUP.md).
 
 ## backend/ layout (a normal FastAPI project)
 
