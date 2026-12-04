@@ -3,6 +3,7 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { api } from './api'
 import { useAuth } from './auth'
 import { Alert, Avatar, Loading } from './ui'
+import brandMark from '../../assets/tensorgrid-mark-white.svg'
 
 // Google Identity Services: loads Google's script and renders the official button.
 function loadGoogleScript() {
@@ -99,7 +100,7 @@ export default function SignIn() {
   return (
     <div className="auth-page">
       <div style={{ width: 380, maxWidth: '100%', textAlign: 'center' }}>
-        <div className="auth-logo">T</div>
+        <div className="auth-logo"><img src={brandMark} width="32" alt="" /></div>
         <h1 style={{ fontSize: 24 }}>Welcome to TensorGrid</h1>
         <p className="muted" style={{ margin: '8px 0 26px' }}>Rent affordable GPU compute, or earn from your idle GPU.</p>
         <Alert kind="warn">{notice}</Alert>

@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { MODES, useAuth } from './auth'
 import { hasRoute, navFor } from './registry'
 import { Avatar } from './ui'
+import brandMark from '../../assets/tensorgrid-mark-white.svg'
 
 function ModeSwitch() {
   const { user, mode, setMode } = useAuth()
@@ -59,7 +60,9 @@ export default function Shell() {
   return (
     <>
       <header className="appbar">
-        <Link to="/" className="brand"><span className="logo">T</span>TensorGrid</Link>
+        <Link to="/" className="brand">
+          <span className="logo"><img src={brandMark} width="18" alt="" /></span>TensorGrid
+        </Link>
         <nav className="nav">
           {links.map((t) => (t.path ? (
             <NavLink key={t.label} to={t.path} className={({ isActive }) => (isActive ? 'active' : '')}>
