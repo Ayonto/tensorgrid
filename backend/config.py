@@ -16,3 +16,7 @@ GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 # and keeps the old X-User-Id header working for Postman. Set false in production.
 DEV_LOGIN: bool = os.getenv("DEV_LOGIN", "false").strip().lower() in ("1", "true", "yes", "on")
 SESSION_DAYS: int = int(os.getenv("SESSION_DAYS", "7"))
+
+# Worker agent and telemetry
+AGENT_REPORT_SECONDS: int = int(os.getenv("AGENT_REPORT_SECONDS", "10"))
+AGENT_MISSED_REPORTS: int = int(os.getenv("AGENT_MISSED_REPORTS", "3"))

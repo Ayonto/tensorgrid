@@ -19,6 +19,7 @@ job loads could bypass it, so a production agent would add OS-level isolation
 (a separate low-privilege user or container) on top of this.
 """
 import json
+import ntpath
 import os
 import stat
 import subprocess
@@ -66,7 +67,7 @@ def textual_reason(path: str) -> str | None:
     """Rules that need no disk access: absolute paths and '..' are never allowed."""
     if not path or "\x00" in path:
         return "empty or invalid path"
-    if os.path.isabs(path) or path.startswith(("/", "\\")) or os.path.splitdrive(path)[0]:
+    if os.path.isabs(path) or path.startswith(("/", "\\")) or ntpath.splitdrive(path)[0]:
         return "absolute path outside the workspace"
     if ".." in path.replace("\\", "/").split("/"):
         return "path uses '..' to leave the workspace"
@@ -161,13 +162,14 @@ class JobWorkspace:
 
     # ── running the job ──
     def run_python(self, script: str, args: list[str] | tuple = (), timeout: float | None = None,
-                   python: str = sys.executable) -> RunResult:
+                   python: str = sys.executable, env: dict | None = None) -> RunResult:
         entry = self.resolve(script, "run")
         if self.should_stop:
             return RunResult(STOP_EXIT_CODE, "", "job stopped before start: too many blocked accesses")
         budget = self.max_violations - len(self.violations)
         tmp = str(self.root / ".tmp")
         env = {
+            **{str(k): str(v) for k, v in (env or {}).items()},
             "PATH": os.path.dirname(python),
             "TEMP": tmp, "TMP": tmp, "TMPDIR": tmp, "HOME": tmp, "USERPROFILE": tmp,
             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",

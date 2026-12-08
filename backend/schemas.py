@@ -1,4 +1,5 @@
 """Request and response models for the TensorGrid API."""
+from typing import Literal
 import re
 from datetime import datetime
 
@@ -317,3 +318,22 @@ class ComplaintOut(BaseModel):
     status: str
     created_at: datetime | None = None
     resolved_at: datetime | None = None
+
+class HeartbeatIn(BaseModel):
+    """One status report from a node's worker agent."""
+    gpu_util_pct: float = Field(ge=0, le=100)
+    vram_used_gb: float = Field(ge=0, le=1024)
+    vram_total_gb: float = Field(gt=0, le=1024)
+    gpu_temp_c: float = Field(ge=-20, le=150)
+    cpu_util_pct: float = Field(ge=0, le=100)
+    ram_used_gb: float = Field(ge=0, le=8192)
+    ram_total_gb: float = Field(gt=0, le=8192)
+    simulated: bool = Field(description="true when no supported GPU was found and GPU values are simulated")
+    gpu_name: str | None = Field(default=None, max_length=100)
+    cuda_version: str | None = Field(default=None, max_length=20)
+    driver_version: str | None = Field(default=None, max_length=40)
+
+
+class JobFinishIn(BaseModel):
+    status: Literal["completed", "failed", "stopped", "interrupted"]
+    exit_code: int | None = None

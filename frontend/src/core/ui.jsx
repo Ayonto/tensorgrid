@@ -4,6 +4,7 @@ import { initials } from './format'
 const STATUS = {
   online: ['ok', 'Available'],
   busy: ['busy', 'Busy'],
+  throttled: ['err', 'Throttled'],
   offline: ['off', 'Offline'],
   flagged: ['err', 'Flagged'],
   removed: ['off', 'Removed'],
@@ -14,6 +15,13 @@ const STATUS = {
   pending: ['busy', 'Pending'],
   approved: ['ok', 'Approved'],
   rejected: ['err', 'Rejected'],
+  draft: ['off', 'Draft'],
+  queued: ['busy', 'Queued'],
+  running: ['info', 'Running'],
+  completed: ['off', 'Completed'],
+  failed: ['err', 'Failed'],
+  stopped: ['err', 'Stopped'],
+  interrupted: ['busy', 'Interrupted'],
 }
 
 export function StatusBadge({ status }) {

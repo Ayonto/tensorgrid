@@ -10,12 +10,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from database import Base, engine
 import models  # noqa: F401
 from routers import accounts, admin, auth, jobs, nodes, rentals, wallet, workspace
+import node_health
+from routers import telemetry
 
 PORT = 8000
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="TensorGrid API", version="1.0.0")
+app = FastAPI(
+    title="TensorGrid API",
+    version="1.0.0",
+    lifespan=node_health.lifespan,
+)
+
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.include_router(auth.router)
 app.include_router(accounts.router)
@@ -26,7 +33,7 @@ app.include_router(jobs.router)
 app.include_router(workspace.router)
 app.include_router(wallet.router)
 app.include_router(rentals.router)
-
+app.include_router(telemetry.router)
 
 @app.get("/", tags=["meta"])
 def root():

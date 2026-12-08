@@ -16,6 +16,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    Float,
 )
 from sqlalchemy.orm import relationship
 
@@ -220,3 +221,20 @@ class WorkspaceViolation(Base):
     reason = Column(String(200), nullable=False)
     job_stopped = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+class NodeTelemetry(Base):
+    """F5: one status report from a node's worker agent."""
+    __tablename__ = "node_telemetry"
+
+    id = Column(Integer, primary_key=True)
+    node_id = Column(Integer, ForeignKey("nodes.id"), nullable=False, index=True)
+    reported_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    gpu_util_pct = Column(Float, nullable=False)
+    vram_used_gb = Column(Float, nullable=False)
+    vram_total_gb = Column(Float, nullable=False)
+    gpu_temp_c = Column(Float, nullable=False)
+    cpu_util_pct = Column(Float, nullable=False)
+    ram_used_gb = Column(Float, nullable=False)
+    ram_total_gb = Column(Float, nullable=False)
+    simulated = Column(Boolean, default=False, nullable=False)
+    gpu_name = Column(String(100), nullable=True)
