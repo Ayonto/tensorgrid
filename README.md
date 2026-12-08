@@ -1,65 +1,63 @@
-# TensorGrid
+# TensorGrid — working copy of Md. Shakibul Islam (23301399)
 
-TensorGrid is a GPU rental marketplace built for CSE471 project, BRAC University. Hosts list machines with their hardware specs, supported Python versions, and hourly rates in BDT. Researchers compare GPUs, reserve compute time, and submit a training job against an active rental.
+My machine's copy of the TensorGrid project. It's a normal single-developer
+backend that contains **only my features**; the shared database is what ties the
+whole team together.
 
-[Quick start](#run-locally) · [Web app](http://localhost:5173) · [Interactive API docs](http://localhost:8000/docs)
+- **F1** — GPU Marketplace & Compute Node Management
+- **F4** — AI Based Resource Estimation (Gemini)
+- **F8** — Job Submission & Training Execution
+- Server **port 1399** (last four digits of my student id)
 
-## What you can do
+## Module 1 — my feature: F1 GPU Marketplace & Compute Nodes
 
-| Area | Available today | Where to start |
-| --- | --- | --- |
-| Marketplace & nodes | Filter GPUs by VRAM, price, or availability. Inspect host reliability and register or edit your own machines. | **Researcher → Marketplace** or **Host → My Nodes** |
-| Accounts & administration | Sign in with Google, manage sessions, apply to host, and review host applications. | **Account** or **Admin → Users** |
-| Workspace isolation | Run the host-side sandbox demo and inspect blocked file access reported by a node. | **Host → Workspace Security** |
-| Wallets & rentals | Fund a sandbox wallet, reserve a GPU at a locked hourly rate, and settle the rental. | API routes under `/wallet` and `/rentals` |
-| Jobs | Create a run specification for an active rental and track its status from draft or queue through completion. | API routes under `/jobs` |
+- API: `backend/routers/nodes.py` (browse with filters + sort, node detail with host
+  reliability, register / edit / remove, worker-agent API key) · tests: `backend/tests/test_f1_nodes.py`
+- Web: `frontend/src/features/marketplace/` (Marketplace, Node detail, My Nodes, Register/Edit node)
+- Shared core (same in every copy): sign-in (`routers/auth.py`, `deps.py`) and the app shell (`frontend/src/core/`)
 
-For a worked example that connects these features, the [rental-to-job integration test](backend/tests/test_rental_jobs.py) registers a host’s GPU, funds a researcher’s wallet, rents the GPU, and launches a job.
+Run: `cd backend && uvicorn main:app --reload --port 1399` and
+`cd frontend && npm install && npm run dev` → <http://localhost:5399>.
+Setup + Google sign-in: [docs/MODULE1_SETUP.md](docs/MODULE1_SETUP.md).
 
-## Run locally
+## Module 2 — my feature: F4 AI Based Resource Estimation (Gemini)
 
-### First checkout
+- API: `backend/routers/estimate.py` — `POST /estimate`: the researcher's model details + batch size are
+  validated, sent to the **Gemini API** from the server (key never reaches the browser), and Gemini's JSON
+  answer is checked before it is shown. When no usable estimate comes back (no key, quota, outage,
+  nonsense numbers) the request fails with "No estimate could be produced…" and **no numbers**.
+  Tests: `backend/tests/test_f4_estimate.py` (Gemini is mocked — no network).
+- Web: `frontend/src/features/marketplace/EstimateResources.jsx` — Marketplace sidebar → *Plan your run* →
+  **Estimate resources** (advisory VRAM / RAM, breakdown, assumptions, "Show nodes with ≥ N GB VRAM").
+- Setup (Gemini API key): **[docs/MODULE2_SETUP.md](docs/MODULE2_SETUP.md)**.
 
-With Python 3.11–3.13 and Node.js with npm installed, run these commands from the repository root in PowerShell. They install dependencies and, on a fresh checkout, create a local SQLite demo with sample users and GPU listings.
+## backend/ layout (a normal FastAPI project)
 
-```powershell
-npm.cmd --prefix frontend ci
+```
+backend/
+├── config.py  database.py  deps.py      # app plumbing
+├── models.py                            # the SHARED schema (same file the whole team uses)
+├── schemas.py                           # my request/response models
+├── routers/  nodes.py  jobs.py          # my endpoints
+├── main.py                              # runs my app on port 1399
+├── seed.py  requirements.txt  .env
+```
+
+## Run
+
+```bash
 cd backend
-python -m pip install -r requirements.txt
-if (-not (Test-Path .env)) {
-    @('DATABASE_URL=sqlite:///./tensorgrid.db', 'DB_SSL=false', 'DEV_LOGIN=true') | Set-Content -Encoding ascii .env
-    python seed.py
-}
+pip install -r requirements.txt
+# .env already points at the shared TiDB cluster.
+# one-time, in the TiDB SQL editor:  CREATE DATABASE tensorgrid;
+python seed.py                 # optional sample data; prints X-User-Id values
+uvicorn main:app --reload --port 1399
 ```
 
-For TiDB and Google sign-in, use the settings in the [environment template](backend/.env.example). Keep database credentials in your local `backend/.env`.
+Swagger: <http://localhost:1399/docs>. Auth: send `X-User-Id: <id>` on each
+request (stand-in for Google OAuth — the real OAuth is a separate assignment).
 
-### Start the servers
-
-Open two PowerShell terminals at the repository root.
-
-**Terminal 1 · FastAPI**
-
-```powershell
-cd backend
-python -m uvicorn main:app --reload --port 8000
-```
-
-**Terminal 2 · React**
-
-```powershell
-cd frontend
-npm.cmd run dev
-```
-
-Open the [web app](http://localhost:5173). In the seeded demo, choose **Shahriar Rahman** under developer sign-in to browse the marketplace, or **Rafiq Hasan** to manage the sample GPUs. The [proxied health endpoint](http://localhost:5173/api/health) should return `{"status":"ok"}`.
-
-## How the pieces fit
-
-```mermaid
-flowchart LR
-    Web["React web app · 5173"] -->|"Vite proxies /api"| API["FastAPI · 8000"]
-    Agent["Host workspace agent"] -->|"Reports blocked access"| API
-    API -->|"SQLAlchemy"| DB[("TiDB")]
-```
-
+- `docs/` — my API reference (`.docx` + `.md`): endpoint URL, method, headers, body, snippet.
+- `design/` — my Figma-handoff mockups.
+- Everyone's copy shares the **same TiDB database**, so this looks and behaves
+  like my own clone of the team repo. `.env` is git-ignored — don't commit it.
