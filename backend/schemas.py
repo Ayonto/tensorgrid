@@ -1,9 +1,9 @@
 """Request and response models for the TensorGrid API."""
+from typing import Literal
 import re
 from datetime import datetime
-from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 
 # ───────────────────────── F1 · Nodes ─────────────────────────
@@ -222,9 +222,11 @@ class BecomeHost(BaseModel):
 
     @field_validator("national_id")
     @classmethod
-    def _strip(cls, v: str | None) -> str | None:
-        v = v.strip() if v else v
-        return v or None
+    def _nid(cls, v: str) -> str:
+        v = v.replace(" ", "")
+        if not re.fullmatch(r"\d{10}|\d{13}|\d{17}", v):
+            raise ValueError("National ID must be 10, 13 or 17 digits.")
+        return v
 
     @field_validator("payout_method")
     @classmethod
@@ -316,3 +318,94 @@ class ComplaintOut(BaseModel):
     status: str
     created_at: datetime | None = None
     resolved_at: datetime | None = None
+
+class HeartbeatIn(BaseModel):
+    """One status report from a node's worker agent."""
+    gpu_util_pct: float = Field(ge=0, le=100)
+    vram_used_gb: float = Field(ge=0, le=1024)
+    vram_total_gb: float = Field(gt=0, le=1024)
+    gpu_temp_c: float = Field(ge=-20, le=150)
+    cpu_util_pct: float = Field(ge=0, le=100)
+    ram_used_gb: float = Field(ge=0, le=8192)
+    ram_total_gb: float = Field(gt=0, le=8192)
+    simulated: bool = Field(description="true when no supported GPU was found and GPU values are simulated")
+    gpu_name: str | None = Field(default=None, max_length=100)
+    cuda_version: str | None = Field(default=None, max_length=20)
+    driver_version: str | None = Field(default=None, max_length=40)
+
+
+class JobFinishIn(BaseModel):
+    status: Literal["completed", "failed", "stopped", "interrupted"]
+    exit_code: int | None = None
+
+
+# ───────────────────────── F4 · Resource estimation ─────────────────────────
+class EstimateRequest(BaseModel):
+    """What the researcher tells us about the run they are planning."""
+    model_config = ConfigDict(protected_namespaces=())
+
+    model_name: str = Field(min_length=2, max_length=120, description="e.g. ResNet-50, Llama 3 8B")
+    architecture: Literal["transformer", "cnn", "diffusion", "rnn", "other"] = "transformer"
+    task: Literal["training", "fine_tuning", "lora", "inference"] = "fine_tuning"
+    parameters_millions: float = Field(gt=0, le=2_000_000, description="Model size in millions of parameters")
+    precision: Literal["fp32", "fp16", "bf16", "int8", "int4"] = "fp16"
+    batch_size: int = Field(ge=1, le=4096)
+    sequence_length: int | None = Field(default=None, ge=1, le=1_000_000, description="Tokens per sample")
+    image_size: int | None = Field(default=None, ge=8, le=8192, description="Pixels per side")
+    optimizer: Literal["adamw", "adam", "sgd", "adafactor", "none"] = "adamw"
+    gradient_checkpointing: bool = False
+    notes: str | None = Field(default=None, max_length=300)
+
+    @field_validator("model_name", "notes")
+    @classmethod
+    def _strip(cls, v: str | None) -> str | None:
+        v = v.strip() if v else v
+        return v or None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.model_name:
+            raise ValueError("Enter the model name.")
+        if self.architecture in ("transformer", "rnn") and self.sequence_length is None:
+            raise ValueError("Enter the sequence length (tokens per sample) for this architecture.")
+        if self.architecture in ("cnn", "diffusion") and self.image_size is None:
+            raise ValueError("Enter the image size (pixels per side) for this architecture.")
+        if self.task == "inference":
+            self.optimizer = "none"
+        elif self.optimizer == "none":
+            raise ValueError("Choose the optimizer used for training.")
+        return self
+
+
+class EstimateBreakdown(BaseModel):
+    weights_gb: float
+    gradients_gb: float
+    optimizer_gb: float
+    activations_gb: float
+
+
+class EstimateOut(BaseModel):
+    advisory: bool = True
+    vram_gb: float
+    system_ram_gb: float
+    suggested_min_vram_gb: int
+    breakdown: EstimateBreakdown
+    confidence: Literal["low", "medium", "high"]
+    assumptions: list[str]
+    model: str
+
+
+# ───────────────────────── F6 · Drive workspaces ─────────────────────────
+class DriveConnect(BaseModel):
+    code: str = Field(min_length=1, max_length=4096)
+    redirect_uri: str = Field(min_length=1, max_length=300)
+
+
+class WorkspaceCreate(BaseModel):
+    folder_id: str = Field(min_length=1, max_length=128)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class WorkspaceMarks(BaseModel):
+    script_file_id: str | None = Field(default=None, min_length=1, max_length=128)
+    config_file_id: str | None = Field(default=None, min_length=1, max_length=128)

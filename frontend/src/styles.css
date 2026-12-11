@@ -349,4 +349,3 @@ button.chip{font:inherit; font-size:12px}
 .folder-row:hover{background:var(--accent-weak)}
 .folder-ico{width:16px; height:12px; border-radius:2px; background:#9AA1AD; position:relative; flex:none}
 .folder-ico::before{content:""; position:absolute; left:0; top:-3px; width:7px; height:4px; border-radius:2px 2px 0 0; background:#9AA1AD}
-

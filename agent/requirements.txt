@@ -1,0 +1,3 @@
+# TensorGrid worker agent (runs on the host's machine) — Python 3.10+
+psutil==7.1.3      # CPU and RAM usage (GPU values come from nvidia-smi, installed with the NVIDIA driver)
+pytest==8.3.4      # tests (python -m pytest)
