@@ -1,4 +1,4 @@
-"""Pydantic request/response models for Member-1 (F1 nodes, F4 estimation, F8 jobs)."""
+"""Request and response models for the TensorGrid API."""
 import re
 from datetime import datetime
 from typing import Literal
@@ -109,58 +109,210 @@ class JobOut(BaseModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
 
+# ───────────────────────── F7 · Wallet ─────────────────────────
+class WalletOut(BaseModel):
+    user_id: int
+    balance: float
+    reserved: float
+    currency: str
+    spent_this_month: float = 0
+    host_earnings: float = 0
 
-# ───────────────────────── F4 · Resource estimation ─────────────────────────
-class EstimateRequest(BaseModel):
-    """What the researcher tells us about the run they are planning."""
-    model_config = ConfigDict(protected_namespaces=())
 
-    model_name: str = Field(min_length=2, max_length=120, description="e.g. ResNet-50, Llama 3 8B")
-    architecture: Literal["transformer", "cnn", "diffusion", "rnn", "other"] = "transformer"
-    task: Literal["training", "fine_tuning", "lora", "inference"] = "fine_tuning"
-    parameters_millions: float = Field(gt=0, le=2_000_000, description="Model size in millions of parameters")
-    precision: Literal["fp32", "fp16", "bf16", "int8", "int4"] = "fp16"
-    batch_size: int = Field(ge=1, le=4096)
-    sequence_length: int | None = Field(default=None, ge=1, le=1_000_000, description="Tokens per sample")
-    image_size: int | None = Field(default=None, ge=8, le=8192, description="Pixels per side")
-    optimizer: Literal["adamw", "adam", "sgd", "adafactor", "none"] = "adamw"
-    gradient_checkpointing: bool = False
-    notes: str | None = Field(default=None, max_length=300)
+class AddFunds(BaseModel):
+    amount: float = Field(gt=0, description="BDT to top up")
 
-    @field_validator("model_name", "notes")
+
+class Withdraw(BaseModel):
+    amount: float = Field(gt=0, description="BDT to withdraw from balance")
+
+
+class TransactionOut(BaseModel):
+    id: int
+    type: str
+    amount: float
+    balance_after: float
+    status: str
+    reference: str | None = None
+    rental_id: int | None = None
+    gateway_ref: str | None = None
+    created_at: datetime | None = None
+
+
+# ───────────────────────── F11 · Rentals ─────────────────────────
+class RentalCreate(BaseModel):
+    node_id: int
+    hours: int = Field(ge=1, description="Whole hours only")
+    start_mode: str = "now"  # now | scheduled
+
+
+class ExtendRental(BaseModel):
+    hours: int = Field(ge=1)
+
+
+class CompleteRental(BaseModel):
+    used_minutes: int | None = Field(default=None, ge=0,
+                                      description="Actual minutes used; defaults to full rental")
+
+
+class PricingUpdate(BaseModel):
+    hourly_rate: float | None = Field(default=None, gt=0)
+    accept_new_rentals: bool | None = None
+
+
+class RentalOut(BaseModel):
+    id: int
+    node_id: int
+    node_gpu_model: str | None = None
+    host_name: str | None = None
+    renter_id: int
+    hours: int
+    locked_rate: float
+    max_cost: float
+    status: str
+    start_mode: str
+    started_at: datetime | None = None
+    ends_at: datetime | None = None
+    used_minutes: int
+    actual_cost: float
+    created_at: datetime | None = None
+
+# ───────────────────────── F2 · Accounts ─────────────────────────
+class AccountCreate(BaseModel):
+    """Stands in for the Google OAuth callback that provisions a user."""
+    email: EmailStr
+    full_name: str
+    avatar_url: str | None = None
+    google_sub: str | None = None
+
+
+PAYOUT_METHODS = ("bKash", "Nagad", "Bank transfer")
+
+
+def _clean_phone(v: str | None) -> str | None:
+    """Accept Bangladeshi mobile numbers like 01712345678 / +880 1712-345678."""
+    if v is None or not v.strip():
+        return None
+    digits = re.sub(r"[\s\-()]", "", v)
+    if not re.fullmatch(r"(\+?880|0)1[3-9]\d{8}", digits):
+        raise ValueError("Enter a valid Bangladeshi mobile number, e.g. 01712345678.")
+    return v.strip()
+
+
+class ProfileUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=150)
+    phone: str | None = Field(default=None, max_length=30)
+    home_address: str | None = Field(default=None, max_length=300)
+    avatar_url: str | None = Field(default=None, max_length=500)
+
+    _phone = field_validator("phone")(_clean_phone)
+
+
+class BecomeHost(BaseModel):
+    legal_name: str = Field(min_length=2, max_length=150)
+    national_id: str
+    phone: str = Field(max_length=30)
+    home_address: str = Field(min_length=5, max_length=300)
+    date_of_birth: str | None = Field(default=None, max_length=20)
+    nid_photo_url: str | None = Field(default=None, max_length=500)
+    payout_method: str                 # bKash | Nagad | Bank transfer
+    payout_account: str = Field(min_length=5, max_length=60)
+
+    _phone = field_validator("phone")(_clean_phone)
+
+    @field_validator("national_id")
     @classmethod
     def _strip(cls, v: str | None) -> str | None:
         v = v.strip() if v else v
         return v or None
 
-    @model_validator(mode="after")
-    def _check(self):
-        if not self.model_name:
-            raise ValueError("Enter the model name.")
-        if self.architecture in ("transformer", "rnn") and self.sequence_length is None:
-            raise ValueError("Enter the sequence length (tokens per sample) for this architecture.")
-        if self.architecture in ("cnn", "diffusion") and self.image_size is None:
-            raise ValueError("Enter the image size (pixels per side) for this architecture.")
-        if self.task == "inference":
-            self.optimizer = "none"
-        elif self.optimizer == "none":
-            raise ValueError("Choose the optimizer used for training.")
-        return self
+    @field_validator("payout_method")
+    @classmethod
+    def _payout(cls, v: str) -> str:
+        if v not in PAYOUT_METHODS:
+            raise ValueError(f"Payout method must be one of: {', '.join(PAYOUT_METHODS)}.")
+        return v
 
 
-class EstimateBreakdown(BaseModel):
-    weights_gb: float
-    gradients_gb: float
-    optimizer_gb: float
-    activations_gb: float
+class UserOut(BaseModel):
+    id: int
+    email: str
+    full_name: str
+    avatar_url: str | None = None
+    phone: str | None = None
+    home_address: str | None = None
+    date_of_birth: str | None = None
+    is_researcher: bool
+    is_host: bool
+    is_admin: bool
+    status: str
+    google_linked: bool = False
+    wallet_balance: float | None = None
+    created_at: datetime | None = None
 
 
-class EstimateOut(BaseModel):
-    advisory: bool = True
-    vram_gb: float
-    system_ram_gb: float
-    suggested_min_vram_gb: int
-    breakdown: EstimateBreakdown
-    confidence: Literal["low", "medium", "high"]
-    assumptions: list[str]
-    model: str
+class SessionOut(BaseModel):
+    id: int
+    method: str
+    user_agent: str | None = None
+    ip_address: str | None = None
+    created_at: datetime | None = None
+    last_seen_at: datetime | None = None
+    is_current: bool
+
+
+class CapabilitiesOut(BaseModel):
+    user_id: int
+    is_researcher: bool
+    is_host: bool
+    is_admin: bool
+    status: str
+    active_capabilities: list[str]
+
+
+class HostRequestOut(BaseModel):
+    id: int
+    user_id: int
+    legal_name: str
+    national_id_masked: str
+    phone: str | None = None
+    home_address: str | None = None
+    payout_method: str
+    payout_account: str
+    status: str
+    reject_reason: str | None = None
+    submitted_at: datetime | None = None
+    reviewed_at: datetime | None = None
+    reviewed_by: int | None = None
+
+
+# ───────────────────────── F12 · Admin ─────────────────────────
+class CapabilitiesUpdate(BaseModel):
+    """Only an administrator may change these (F2)."""
+    is_host: bool | None = None
+    is_admin: bool | None = None
+
+
+class RejectRequest(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+class ComplaintCreate(BaseModel):
+    subject: str
+    body: str | None = None
+    type: str = "other"                # billing | host | specs | drive | other
+    about_user_id: int | None = None
+    about_node_id: int | None = None
+
+
+class ComplaintOut(BaseModel):
+    id: int
+    from_user_id: int
+    about_user_id: int | None = None
+    about_node_id: int | None = None
+    subject: str
+    body: str | None = None
+    type: str
+    status: str
+    created_at: datetime | None = None
+    resolved_at: datetime | None = None
