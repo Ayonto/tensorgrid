@@ -8,15 +8,17 @@ from datetime import datetime
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     Numeric,
     String,
     Text,
-    Float,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 
@@ -121,7 +123,7 @@ class Node(Base):
     hourly_rate = Column(Numeric(12, 2), nullable=False)
     temperature_limit_c = Column(Integer, nullable=True)
     accept_new_rentals = Column(Boolean, default=True, nullable=False)
-    status = Column(String(20), default="offline", nullable=False)  # online|busy|offline|flagged
+    status = Column(String(20), default="offline", nullable=False)  # online|busy|throttled|offline|flagged|removed
     cuda_version = Column(String(20), nullable=True)
     driver_version = Column(String(40), nullable=True)
     agent_api_key = Column(String(80), nullable=True)
@@ -161,14 +163,14 @@ class Job(Base):
     rental_id = Column(Integer, ForeignKey("rentals.id"), nullable=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     name = Column(String(120), nullable=False)
-    workspace_drive_folder = Column(String(300), nullable=True)
+    workspace_drive_folder = Column(String(300), nullable=True)   # Google Drive folder id of a workspace (F6)
     entry_command = Column(String(300), nullable=False)
     arguments = Column(String(500), nullable=True)
     python_version = Column(String(20), nullable=True)
     dependency_file = Column(String(100), nullable=True)
     output_dir = Column(String(120), default="outputs")
     checkpoint_dir = Column(String(120), default="checkpoints")
-    status = Column(String(20), default="draft", nullable=False)  # draft|queued|running|completed|interrupted|failed
+    status = Column(String(20), default="draft", nullable=False)  # draft|queued|running|completed|interrupted|failed|stopped
     billed_cost = Column(Numeric(12, 2), default=0)
     duration_seconds = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -222,8 +224,9 @@ class WorkspaceViolation(Base):
     job_stopped = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
+
 class NodeTelemetry(Base):
-    """F5: one status report from a node's worker agent."""
+    """F5: one status report from a node's worker agent (kept for 24 hours)."""
     __tablename__ = "node_telemetry"
 
     id = Column(Integer, primary_key=True)
@@ -236,5 +239,53 @@ class NodeTelemetry(Base):
     cpu_util_pct = Column(Float, nullable=False)
     ram_used_gb = Column(Float, nullable=False)
     ram_total_gb = Column(Float, nullable=False)
-    simulated = Column(Boolean, default=False, nullable=False)
-    gpu_name = Column(String(100), nullable=True)
+    simulated = Column(Boolean, default=False, nullable=False)   # true = no supported GPU, values simulated
+    gpu_name = Column(String(100), nullable=True)                 # what the agent actually detected
+
+
+class DriveConnection(Base):
+    """F6: a researcher's Google Drive link. The refresh token is stored encrypted."""
+    __tablename__ = "drive_connections"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=False)
+    google_email = Column(String(255), nullable=True)
+    refresh_token_enc = Column(Text, nullable=False)
+    scopes = Column(String(500), nullable=True)
+    status = Column(String(20), default="connected", nullable=False)   # connected | expired
+    results_folder_id = Column(String(128), nullable=True)            # "TensorGrid results" folder in their Drive
+    connected_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class Workspace(Base):
+    """F6: a Google Drive folder a researcher uses as a training project."""
+    __tablename__ = "workspaces"
+    __table_args__ = (UniqueConstraint("user_id", "drive_folder_id", name="uq_workspace_user_folder"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    drive_folder_id = Column(String(128), nullable=False)
+    drive_folder_path = Column(String(500), nullable=True)      # "My Drive / research / resnet"
+    script_file_id = Column(String(128), nullable=True)
+    script_path = Column(String(500), nullable=True)            # relative to the folder, e.g. "train.py"
+    config_file_id = Column(String(128), nullable=True)
+    config_path = Column(String(500), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class JobOutput(Base):
+    """F6: a checkpoint / output file a job produced, uploaded to the researcher's Drive."""
+    __tablename__ = "job_outputs"
+
+    id = Column(Integer, primary_key=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    workspace_id = Column(Integer, ForeignKey("workspaces.id"), nullable=True, index=True)
+    kind = Column(String(20), nullable=False)                   # output | checkpoint
+    path = Column(String(500), nullable=False)                  # e.g. "outputs/model.pt"
+    size_bytes = Column(BigInteger, default=0, nullable=False)
+    drive_file_id = Column(String(128), nullable=False)
+    drive_link = Column(String(500), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

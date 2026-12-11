@@ -17,6 +17,17 @@ GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 DEV_LOGIN: bool = os.getenv("DEV_LOGIN", "false").strip().lower() in ("1", "true", "yes", "on")
 SESSION_DAYS: int = int(os.getenv("SESSION_DAYS", "7"))
 
-# Worker agent and telemetry
+# ── F4 · AI resource estimation (Member-1) ──
+# Google AI Studio API key. Server-side only — never sent to the browser.
+GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash"
+
+# ── F5 · Worker agent & telemetry (Member-2) ──
+# How often agents report, and how many missed reports mark a node offline.
 AGENT_REPORT_SECONDS: int = int(os.getenv("AGENT_REPORT_SECONDS", "10"))
 AGENT_MISSED_REPORTS: int = int(os.getenv("AGENT_MISSED_REPORTS", "3"))
+
+# ── F6 · Google Drive workspaces (Member-3) ──
+# Same OAuth client as sign-in; the secret is needed to exchange Drive authorization
+# codes for refresh tokens. Server-side only.
+GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()

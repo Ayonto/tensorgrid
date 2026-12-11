@@ -80,12 +80,9 @@ export default function NodeDetail() {
             <div className="price" style={{ fontSize: 30 }}>{bdt(node.hourly_rate)}<span className="u">/hr</span></div>
             <div className="empty-note">Example: a 3-hour rental reserves ≈ {bdt(node.hourly_rate * 3)} in escrow</div>
             <div className="divider" style={{ margin: 0 }} />
-            <button className="btn btn-primary btn-block btn-lg" disabled title="Renting arrives with Feature 11 (Module 3)">
+            <button className="btn btn-primary btn-block btn-lg" disabled>
               {available ? 'Rent this GPU' : 'Not available right now'}
             </button>
-            <p className="help" style={{ textAlign: 'center', margin: 0 }}>
-              Renting (whole hours, locked rate) opens with Feature 11 in Module 3.
-            </p>
           </div>
           <div className="card stack">
             <div className="section-title">Node reputation</div>

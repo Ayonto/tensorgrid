@@ -11,7 +11,10 @@ export function timeAgo(s) {
   if (sec < 60) return 'Just now'
   if (sec < 3600) return `${Math.floor(sec / 60)} min ago`
   if (sec < 86400) return `${Math.floor(sec / 3600)} h ago`
-  if (sec < 86400 * 30) return `${Math.floor(sec / 86400)} days ago`
+  if (sec < 86400 * 30) {
+    const days = Math.floor(sec / 86400)
+    return `${days} day${days === 1 ? '' : 's'} ago`
+  }
   return d.toLocaleDateString()
 }
 

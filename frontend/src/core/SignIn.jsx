@@ -3,7 +3,6 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { api } from './api'
 import { useAuth } from './auth'
 import { Alert, Avatar, Loading } from './ui'
-import brandMark from '../../assets/tensorgrid-mark-white.svg'
 
 // Google Identity Services: loads Google's script and renders the official button.
 function loadGoogleScript() {
@@ -100,7 +99,7 @@ export default function SignIn() {
   return (
     <div className="auth-page">
       <div style={{ width: 380, maxWidth: '100%', textAlign: 'center' }}>
-        <div className="auth-logo"><img src={brandMark} width="32" alt="" /></div>
+        <div className="auth-logo">T</div>
         <h1 style={{ fontSize: 24 }}>Welcome to TensorGrid</h1>
         <p className="muted" style={{ margin: '8px 0 26px' }}>Rent affordable GPU compute, or earn from your idle GPU.</p>
         <Alert kind="warn">{notice}</Alert>
@@ -108,18 +107,18 @@ export default function SignIn() {
         {!config && !error && <Loading />}
         {config && (
           <div className="stack">
-            <div className="card pad-lg stack">
-              {config.google_client_id
-                ? <GoogleButton clientId={config.google_client_id} onCredential={onCredential} onError={setError} />
-                : <div className="empty-note" style={{ display: 'block' }}>
-                    Google sign-in is not configured yet. Set <span className="mono">GOOGLE_CLIENT_ID</span> in
-                    {' '}<span className="mono">backend/.env</span> and restart the backend.
-                  </div>}
-              {busy && <Loading label="Signing in…" />}
-              <div className="empty-note" style={{ justifyContent: 'center' }}>
-                New here? You start as a Researcher — no approval needed.
+            {config.google_client_id && (
+              <div className="card pad-lg stack">
+                <GoogleButton clientId={config.google_client_id} onCredential={onCredential} onError={setError} />
+                {busy && <Loading label="Signing in…" />}
+                <div className="empty-note" style={{ justifyContent: 'center' }}>
+                  New here? You start as a Researcher — no approval needed.
+                </div>
               </div>
-            </div>
+            )}
+            {!config.google_client_id && !config.dev_login && (
+              <div className="card"><p className="muted" style={{ margin: 0 }}>Sign-in is not available right now.</p></div>
+            )}
             {config.dev_login && <DevSignIn onPick={onDev} busy={busy} />}
           </div>
         )}
