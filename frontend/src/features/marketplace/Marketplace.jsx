@@ -4,6 +4,7 @@ import { useAuth } from '../../core/auth'
 import { bdt, initials } from '../../core/format'
 import { Alert, Empty, Loading, StatusBadge, Switch } from '../../core/ui'
 import { useFetch } from '../../core/useFetch'
+import EstimateResources from './EstimateResources'
 
 const VRAM_STEPS = [8, 16, 24, 48]
 const SORTS = [
@@ -55,6 +56,7 @@ export default function Marketplace() {
   const { user } = useAuth()
   const [f, setF] = useState(DEFAULTS)
   const [q, setQ] = useState('')             // debounced copy of f.q
+  const [estimating, setEstimating] = useState(false)
   useEffect(() => {
     const t = setTimeout(() => setQ(f.q.trim()), 300)
     return () => clearTimeout(t)
@@ -98,6 +100,10 @@ export default function Marketplace() {
                 <button key={v} type="button" className={`chip sm${f.minVram === v ? ' on' : ''}`}
                   onClick={() => set('minVram')(f.minVram === v ? null : v)}>{v} GB</button>
               ))}
+              {f.minVram && !VRAM_STEPS.includes(f.minVram) && (
+                <button type="button" className="chip sm on" title="From your resource estimate"
+                  onClick={() => set('minVram')(null)}>{f.minVram} GB</button>
+              )}
             </div>
           </div>
           <div>
@@ -113,6 +119,12 @@ export default function Marketplace() {
               <span>Available now only</span>
               <Switch on={f.onlineOnly} onChange={set('onlineOnly')} label="Available now only" />
             </div>
+          </div>
+          <div className="divider" style={{ margin: 0 }} />
+          <div>
+            <div className="section-title">Plan your run</div>
+            <button className="btn btn-outline btn-sm btn-block" onClick={() => setEstimating(true)}>Estimate resources</button>
+            <p className="help">Advisory VRAM / RAM estimate to help you set the Min VRAM filter.</p>
           </div>
           <div className="divider" style={{ margin: 0 }} />
           <button className="btn btn-ghost btn-sm" onClick={() => setF(DEFAULTS)}>Reset filters</button>
@@ -131,6 +143,10 @@ export default function Marketplace() {
           )}
         </div>
       </div>
+      {estimating && (
+        <EstimateResources onClose={() => setEstimating(false)}
+          onApply={(gb) => { set('minVram')(gb); setEstimating(false) }} />
+      )}
     </>
   )
 }

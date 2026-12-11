@@ -94,7 +94,7 @@ export default function MyNodes() {
           </div>
         )}
       </div>
-      <p className="help">Nodes show <b>Offline</b> until the worker agent (Module 2) sends its first status report with the key above.</p>
+      <p className="help">Nodes show <b>Offline</b> until the worker agent sends its first status report with the key above.</p>
 
       {removing && (
         <Confirm title={`Remove ${removing.gpu_model}?`} confirmLabel="Remove node" danger busy={busy}
