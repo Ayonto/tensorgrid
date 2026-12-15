@@ -178,6 +178,29 @@ class Job(Base):
     finished_at = Column(DateTime, nullable=True)
 
 
+class JobRun(Base):
+    """Worker ownership is exclusive until the job finishes or contact is lost."""
+    __tablename__ = "job_runs"
+
+    job_id = Column(Integer, ForeignKey("jobs.id"), primary_key=True, autoincrement=False)
+    active_node_id = Column(Integer, ForeignKey("nodes.id"), unique=True)
+    last_contact = Column(DateTime, nullable=False, default=datetime.utcnow)
+    stop_requested = Column(Boolean, default=False, nullable=False)
+    exit_code = Column(Integer)
+    message = Column(String(500))
+
+
+class JobLog(Base):
+    """Sequence numbers make retries of a worker's log uploads idempotent."""
+    __tablename__ = "job_logs"
+
+    job_id = Column(Integer, ForeignKey("jobs.id"), primary_key=True)
+    sequence = Column(Integer, primary_key=True)
+    stream = Column(String(10), nullable=False)
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class Complaint(Base):
     """An issue reported by a researcher or host; triaged by an admin."""
     __tablename__ = "complaints"

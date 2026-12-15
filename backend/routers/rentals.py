@@ -216,19 +216,18 @@ def decline_rental(rental_id: int, db: Session = Depends(get_db), host: User = D
 @router.post("/{rental_id}/extend", response_model=RentalOut, summary="Extend an active rental (researcher)")
 def extend_rental(rental_id: int, payload: ExtendRental, db: Session = Depends(get_db),
                   user: User = Depends(get_current_user)):
-    rental = db.get(Rental, rental_id)
+    rental = db.get(Rental, rental_id, with_for_update=True)
     if rental is None or rental.renter_id != user.id:
         raise HTTPException(status_code=404, detail="Rental not found.")
-    if rental.status != "active":
-        raise HTTPException(status_code=409, detail="Only an active rental can be extended.")
+    if rental.status != "active" or not rental.ends_at or rental.ends_at <= datetime.utcnow():
+        raise HTTPException(status_code=409, detail="Only an active, unexpired rental can be extended.")
     extra = Decimal(rental.locked_rate) * payload.hours
     wallet = get_or_create_wallet(db, user.id)
     reserve_escrow(db, wallet, float(extra),
                    reference=f"Extend rental #{rental.id} +{payload.hours}h", rental_id=rental.id)
     rental.hours += payload.hours
     rental.max_cost = Decimal(rental.max_cost) + extra
-    if rental.ends_at:
-        rental.ends_at = rental.ends_at + timedelta(hours=payload.hours)
+    rental.ends_at += timedelta(hours=payload.hours)
     db.commit()
     db.refresh(rental)
     return _serialize(rental, db)

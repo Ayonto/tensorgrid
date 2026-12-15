@@ -63,7 +63,7 @@ export function Switch({ on, onChange, disabled, label }) {
   )
 }
 
-export function Confirm({ title, children, confirmLabel = 'Confirm', danger, busy, onConfirm, onCancel }) {
+export function Confirm({ title, children, confirmLabel = 'Confirm', danger, busy, disabled, onConfirm, onCancel }) {
   useEffect(() => {
     const esc = (e) => e.key === 'Escape' && onCancel()
     window.addEventListener('keydown', esc)
@@ -76,7 +76,7 @@ export function Confirm({ title, children, confirmLabel = 'Confirm', danger, bus
         {children}
         <div className="actions">
           <button className="btn btn-ghost" onClick={onCancel} disabled={busy}>Cancel</button>
-          <button className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} onClick={onConfirm} disabled={busy}>
+          <button className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} onClick={onConfirm} disabled={busy || disabled}>
             {busy ? 'Working…' : confirmLabel}
           </button>
         </div>

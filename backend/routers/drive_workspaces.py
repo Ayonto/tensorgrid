@@ -14,8 +14,10 @@ Worker-agent side (header X-Agent-Key, node must be running the job):
 """
 import re
 import secrets
+from tempfile import SpooledTemporaryFile
 from contextlib import contextmanager
 from posixpath import normpath
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -32,7 +34,6 @@ router = APIRouter(tags=["F6 · Drive Workspaces"])
 
 SCRIPT_TYPES = (".py",)
 CONFIG_TYPES = (".json", ".yaml", ".yml", ".toml", ".cfg", ".ini", ".conf")
-MAX_OUTPUT_MB = 100
 REDIRECT_PATH = "/drive/callback"
 
 
@@ -142,6 +143,8 @@ def drive_connect(payload: DriveConnect, db: Session = Depends(get_db), user: Us
 
 @router.delete("/drive/connection", summary="Disconnect Google Drive (files in Drive are kept)")
 def drive_disconnect(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if db.query(Job).filter(Job.user_id == user.id, Job.status.in_(("queued", "running"))).first():
+        raise HTTPException(409, "Wait for queued and running jobs to finish before disconnecting Drive.")
     conn = _connection(db, user.id)
     if conn is None:
         return _status(None)
@@ -245,6 +248,9 @@ def mark_files(workspace_id: int, payload: WorkspaceMarks, db: Session = Depends
 @router.delete("/workspaces/{workspace_id}", summary="Stop using a folder as a workspace (Drive is untouched)")
 def delete_workspace(workspace_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     ws = _workspace(db, user, workspace_id)
+    if db.query(Job).filter(Job.user_id == user.id, Job.workspace_drive_folder == ws.drive_folder_id,
+                            Job.status.in_(("queued", "running"))).first():
+        raise HTTPException(409, "This workspace is still in use by a job.")
     db.query(JobOutput).filter(JobOutput.workspace_id == ws.id).update({JobOutput.workspace_id: None})
     db.delete(ws)
     db.commit()
@@ -277,9 +283,11 @@ def download_output(output_id: int, db: Session = Depends(get_db), user: User = 
     conn = _require_connection(db, user)
     with _drive_errors(db, conn):
         resp = drive.Drive(conn).download(out.drive_file_id)
-    name = out.path.rsplit("/", 1)[-1].replace('"', "")
+    name = out.path.rsplit("/", 1)[-1]
+    encoded = quote(name, safe="")
+    filename = f'filename="{name}"' if encoded == name else f"filename*=UTF-8''{encoded}"
     return StreamingResponse(resp.iter_content(64 * 1024), media_type="application/octet-stream",
-                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+                             headers={"Content-Disposition": f"attachment; {filename}"})
 
 
 # ─────────────── worker agent ───────────────
@@ -309,7 +317,9 @@ def agent_files(job_id: int, db: Session = Depends(get_db), node: Node = Depends
     job = _agent_job(db, job_id, node)
     ws, conn = _job_workspace(db, job)
     with _drive_errors(db, conn):
-        files, _ = drive.Drive(conn).walk(ws.drive_folder_id)
+        files, truncated = drive.Drive(conn).walk(ws.drive_folder_id)
+    if truncated:
+        raise HTTPException(422, "Drive could not list the entire project.")
     return {
         "workspace": ws.name, "script_path": ws.script_path, "config_path": ws.config_path,
         "files": [{"id": f["id"], "path": f["path"], "size": f["size"],
@@ -343,9 +353,14 @@ def _output_path(job: Job, raw: str) -> tuple[str, str]:
     raise HTTPException(status_code=422, detail="Only files in the job's output and checkpoint folders are saved.")
 
 
-def _save_output(db: Session, node: Node, job_id: int, path: str, data: bytes) -> dict:
+def _save_output(db: Session, node: Node, job_id: int, path: str, data, size: int) -> dict:
     job = _agent_job(db, job_id, node)
     kind, clean = _output_path(job, path)
+    existing = db.query(JobOutput).filter_by(job_id=job.id, path=clean).first()
+    if existing:
+        if existing.size_bytes != size or existing.path != clean:
+            raise HTTPException(409, "Conflicting output already saved.")
+        return {"id": existing.id, "kind": kind, "path": clean, "drive_link": existing.drive_link}
     ws, conn = _job_workspace(db, job)
     with _drive_errors(db, conn):
         d = drive.Drive(conn)
@@ -366,7 +381,7 @@ def _save_output(db: Session, node: Node, job_id: int, path: str, data: bytes) -
         for name in dirs:
             parent = d.find_or_create_folder(name, parent)
         uploaded = d.upload(filename, parent, data)
-    out = JobOutput(job_id=job.id, workspace_id=ws.id, kind=kind, path=clean, size_bytes=len(data),
+    out = JobOutput(job_id=job.id, workspace_id=ws.id, kind=kind, path=clean, size_bytes=size,
                     drive_file_id=uploaded["id"], drive_link=uploaded.get("webViewLink"))
     db.add(out)
     db.commit()
@@ -377,12 +392,14 @@ def _save_output(db: Session, node: Node, job_id: int, path: str, data: bytes) -
              summary="[worker agent] Save one output / checkpoint file to the researcher's Drive (raw bytes body)")
 async def agent_upload(job_id: int, request: Request, path: str = Query(..., max_length=500),
                        db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
-    limit = MAX_OUTPUT_MB * 1024 * 1024
-    too_big = HTTPException(status_code=413, detail=f"Files over {MAX_OUTPUT_MB} MB are not saved.")
-    if int(request.headers.get("content-length") or 0) > limit:
-        raise too_big
-    data = await request.body()
-    if len(data) > limit:
-        raise too_big
-    # database + Drive calls block, so they run off the event loop
-    return await run_in_threadpool(_save_output, db, node, job_id, path, data)
+    job = _agent_job(db, job_id, node)
+    _output_path(job, path)
+    # Keep large model checkpoints off the Python heap. Close the temporary file even on disconnect.
+    with SpooledTemporaryFile(max_size=8 * 1024 * 1024) as data:
+        async for chunk in request.stream():
+            await run_in_threadpool(data.write, chunk)
+        size = data.tell()
+        data.seek(0)
+        db.rollback()  # recheck the assignment after the potentially long transfer
+        body = data.read() if size <= 8 * 1024 * 1024 else data
+        return await run_in_threadpool(_save_output, db, node, job_id, path, body, size)

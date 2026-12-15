@@ -284,6 +284,7 @@ button.chip{font:inherit; font-size:12px}
 @media (max-width:900px){
   .appbar{flex-wrap:wrap; height:auto; padding:10px 16px; gap:10px}
   .nav{order:3; width:100%; overflow-x:auto}
+  .nav a{white-space:nowrap}
   .app-main{padding:16px}
   .span-2{grid-column:auto}
 }

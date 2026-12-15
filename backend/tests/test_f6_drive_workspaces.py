@@ -312,6 +312,17 @@ def test_agent_upload_paths_are_checked(client, running_job, path):
     assert r.status_code == 422
 
 
+def test_studio_download_preserves_unicode_filename(client, connected, running_job):
+    from urllib.parse import unquote
+
+    name = "ফলাফল ১.csv"
+    uploaded = client.post(f"/agent/jobs/{running_job['id']}/outputs", params={"path": f"outputs/{name}"},
+                           content=b"metric,value", headers=running_job["key"])
+    result = client.get(f"/workspaces/results/{uploaded.json()['id']}/download", headers=connected["h"])
+    assert result.content == b"metric,value"
+    assert unquote(result.headers["content-disposition"]) == f"attachment; filename*=UTF-8''{name}"
+
+
 def test_results_download_is_private(client, make_user, login, connected, running_job):
     client.post(f"/agent/jobs/{running_job['id']}/outputs?path=outputs/a.txt", content=b"a", headers=running_job["key"])
     other = login(make_user("other@x.com"))

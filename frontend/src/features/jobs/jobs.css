@@ -1,0 +1,28 @@
+/* F8 uses the same surfaces, forms and console as the TensorGrid design boards. */
+.jobs-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(285px, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.jobs-grid .stack, .jobs-grid .grid > *, .job-choice .grid > * { min-width: 0; }
+.jobs-grid .between { flex-wrap: wrap; }
+.jobs-grid .between > :last-child, .job-name, .jobs-table .t-main { overflow-wrap: anywhere; }
+.jobs-grid .help, .job-choice .help { color: var(--muted); }
+.jobs-grid label, .job-choice label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 7px; }
+.jobs-grid .input-group input { min-width: 0; }
+.jobs-grid .input-group .mono, .jobs-grid input.mono { font-family: var(--mono); }
+.job-summary { position: sticky; top: 76px; }
+.job-summary .section-title, .job-summary .alert, .job-summary .divider { margin: 0; }
+.job-choice, .jobs-filters { margin-bottom: 16px; }
+.job-choice .alert { margin: 10px 0 0; }
+.jobs-actions { flex-wrap: wrap; }
+.jobs-table td:last-child { text-align: right; }
+.jobs-table .t-main { max-width: 310px; }
+.jobs-table .t-main a:hover { color: var(--accent-600); }
+.job-command { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 880px) {
+  .jobs-grid { grid-template-columns: minmax(0, 1fr); }
+  .job-summary { position: static; }
+  .jobs-actions, .jobs-actions .search { width: 100%; min-width: 0; }
+}

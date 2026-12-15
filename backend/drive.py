@@ -172,10 +172,13 @@ class Drive:
     def _call(self, method: str, url: str, *, stream: bool = False, retry: bool = True, **kw) -> requests.Response:
         headers = {**kw.pop("headers", {}), "Authorization": f"Bearer {self._access_token()}"}
         try:
-            r = requests.request(method, url, headers=headers, timeout=TIMEOUT, stream=stream, **kw)
+            timeout = (TIMEOUT, 600) if method == "PUT" else TIMEOUT
+            r = requests.request(method, url, headers=headers, timeout=timeout, stream=stream, **kw)
         except requests.RequestException:
             raise failed()
         if r.status_code == 401 and retry:
+            if hasattr(kw.get("data"), "seek"):
+                kw["data"].seek(0)
             self._fresh = None
             with _lock:
                 _tokens.pop(self.conn.id, None)
@@ -261,7 +264,7 @@ class Drive:
         meta = {"name": name, "mimeType": FOLDER, "parents": [parent]}
         return self._call("POST", API, params={"fields": "id"}, json=meta).json()["id"]
 
-    def upload(self, name: str, parent_id: str, data: bytes) -> dict:
+    def upload(self, name: str, parent_id: str, data) -> dict:
         start = self._call("POST", UPLOAD, params={"uploadType": "resumable", "fields": "id,webViewLink"},
                            json={"name": name, "parents": [parent_id]},
                            headers={"X-Upload-Content-Type": "application/octet-stream"})

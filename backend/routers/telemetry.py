@@ -11,13 +11,15 @@ Hosts read the reports here: current values, recent history and node state.
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import node_health
 from database import get_db
 from deps import get_agent_node, get_current_user, require_host
-from models import Job, Node, NodeTelemetry, Rental, User
-from schemas import HeartbeatIn, JobFinishIn
+from job_execution import finish, latest_report, time_left, worker_problem
+from models import Job, JobLog, JobRun, Node, NodeTelemetry, Rental, User
+from schemas import HeartbeatIn, JobFinishIn, LogChunk
 
 router = APIRouter(tags=["F5 · Worker Agent & Telemetry"])
 
@@ -35,13 +37,8 @@ def _sample(t: NodeTelemetry | None) -> dict | None:
     }
 
 
-def _latest(db: Session, node_id: int) -> NodeTelemetry | None:
-    return (db.query(NodeTelemetry).filter(NodeTelemetry.node_id == node_id)
-            .order_by(NodeTelemetry.reported_at.desc(), NodeTelemetry.id.desc()).first())
-
-
 def _node_out(db: Session, node: Node) -> dict:
-    latest = _latest(db, node.id)
+    latest = latest_report(db, node.id)
     return {
         "id": node.id, "gpu_model": node.gpu_model, "vram_gb": node.vram_gb,
         "system_ram_gb": node.system_ram_gb, "status": node.status,
@@ -74,38 +71,100 @@ def heartbeat(payload: HeartbeatIn, db: Session = Depends(get_db), node: Node = 
 
 
 @router.get("/agent/jobs/next", summary="[worker agent] Take the next job queued on this node")
-def next_job(db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
-    if node.status not in ("online", "busy"):          # throttled / flagged / offline nodes get no new work
+def next_job(protocol: int = 1, db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
+    # Older agents cannot honor cancellation, deadlines or the selected environment.
+    if protocol < 2 or worker_problem(db, node, datetime.utcnow(), node_health.offline_after()):
         return {"job": None}
-    job = (db.query(Job).join(Rental, Rental.id == Job.rental_id)
-           .filter(Rental.node_id == node.id, Rental.status == "active", Job.status == "queued")
-           .order_by(Job.created_at.asc(), Job.id.asc()).first())
-    if job is None:
+    if db.query(JobRun).filter_by(active_node_id=node.id).first():
         return {"job": None}
-    job.status, job.started_at = "running", datetime.utcnow()
-    db.commit()
+    row = (db.query(Job, Rental).join(Rental, Rental.id == Job.rental_id)
+           .filter(Rental.node_id == node.id, Rental.status == "active", Rental.ends_at > datetime.utcnow(),
+                   Rental.renter_id == Job.user_id, Job.status == "queued")
+           .order_by(Job.created_at.asc(), Job.id.asc()).with_for_update().first())
+    if not row:
+        return {"job": None}
+    job, rental = row
+    now = datetime.utcnow()
+    if not time_left(rental, now):
+        return {"job": None}
+    if job.python_version not in node.python_versions or not job.workspace_drive_folder:
+        run = JobRun(job_id=job.id)
+        db.add(run)
+        finish(job, run, "failed", now, "The workspace or requested Python version is unavailable.")
+        db.commit()
+        return {"job": None}
+    # Conditional update covers SQLite. The unique active node also protects concurrent claimers.
+    if not db.query(Job).filter_by(id=job.id, status="queued").update(
+            {Job.status: "running", Job.started_at: now}):
+        return {"job": None}
+    db.add(JobRun(job_id=job.id, active_node_id=node.id, last_contact=now))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return {"job": None}
     return {"job": {
         "id": job.id, "name": job.name, "entry_command": job.entry_command, "arguments": job.arguments,
-        "python_version": job.python_version, "output_dir": job.output_dir or "outputs",
-        "checkpoint_dir": job.checkpoint_dir or "checkpoints",
-        "has_workspace": bool(job.workspace_drive_folder),
+        "python_version": job.python_version, "dependency_file": job.dependency_file,
+        "output_dir": job.output_dir or "outputs", "checkpoint_dir": job.checkpoint_dir or "checkpoints",
+        "has_workspace": True, "remaining_seconds": time_left(rental, datetime.utcnow()),
     }}
 
 
-@router.post("/agent/jobs/{job_id}/finish", summary="[worker agent] Report how a job ended")
+def _assignment(db, node, job_id):
+    row = (db.query(Job, Rental, JobRun).join(Rental, Job.rental_id == Rental.id)
+           .join(JobRun, JobRun.job_id == Job.id)
+           .filter(Job.id == job_id, Rental.node_id == node.id).with_for_update().first())
+    if not row:
+        raise HTTPException(404, "Job assignment not found.")
+    return row
+
+
+@router.post("/agent/jobs/{job_id}/control", summary="Renew worker contact and read stop requests and extensions")
+def control(job_id: int, db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
+    job, rental, run = _assignment(db, node, job_id)
+    now = datetime.utcnow()
+    remaining = time_left(rental, now)
+    action = None
+    if job.status != "running" or run.active_node_id != node.id:
+        return {"action": "interrupted", "remaining_seconds": 0}
+    report = latest_report(db, node.id)
+    if run.stop_requested:
+        action = "stopped"
+    elif (not remaining or node.status in ("flagged", "offline") or not report or report.simulated
+          or now - report.reported_at > node_health.offline_after()):
+        action = "interrupted"
+    run.last_contact = now
+    db.commit()
+    return {"action": action, "remaining_seconds": remaining}
+
+
+@router.post("/agent/jobs/{job_id}/logs", summary="Append captured job output")
+def append_log(job_id: int, payload: LogChunk, db: Session = Depends(get_db),
+               node: Node = Depends(get_agent_node)):
+    job, _, run = _assignment(db, node, job_id)
+    if job.status != "running" or run.active_node_id != node.id:
+        raise HTTPException(409, "Job is already closed.")
+    previous = db.get(JobLog, (job_id, payload.sequence))
+    if not previous:
+        db.add(JobLog(job_id=job_id, **payload.model_dump()))
+        db.commit()
+    elif previous.content != payload.content or previous.stream != payload.stream:
+        raise HTTPException(409, "Log sequence already used.")
+    return {"sequence": payload.sequence}
+
+
+@router.post("/agent/jobs/{job_id}/finish", summary="Acknowledge process exit and result synchronization")
 def finish_job(job_id: int, payload: JobFinishIn, db: Session = Depends(get_db),
                node: Node = Depends(get_agent_node)):
-    job = db.get(Job, job_id)
-    rental = db.get(Rental, job.rental_id) if job and job.rental_id else None
-    if job is None or rental is None or rental.node_id != node.id:
-        raise HTTPException(status_code=404, detail="That job is not running on this node.")
+    job, _, run = _assignment(db, node, job_id)
     if job.status == "running":
-        job.status, job.finished_at = payload.status, datetime.utcnow()
-        if job.started_at:
-            job.duration_seconds = int((job.finished_at - job.started_at).total_seconds())
-        db.commit()
-    elif job.status not in ("completed", "failed", "stopped", "interrupted"):
-        raise HTTPException(status_code=409, detail=f"Job is '{job.status}', not running.")
+        if payload.status == "completed" and payload.exit_code != 0:
+            raise HTTPException(422, "Completion requires a successful process exit.")
+        finish(job, run, payload.status, datetime.utcnow(), payload.message, payload.exit_code)
+    elif run.active_node_id == node.id:
+        run.active_node_id = None
+    db.commit()
     return {"id": job.id, "status": job.status}
 
 

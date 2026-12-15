@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useLocation, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { api } from '../../core/api'
 import { dateTime, timeAgo } from '../../core/format'
 import { Alert, Confirm, Empty, Loading, StatusBadge } from '../../core/ui'
@@ -189,6 +189,7 @@ function WorkspaceDetail({ id, onRemoved, onError }) {
             <div className="path muted" style={{ marginTop: 4 }}>{ws.drive_folder_path}</div>
           </div>
           <div className="row gap-sm">
+            <Link className="btn btn-primary btn-sm" to={`/jobs/new?workspace_id=${ws.id}`}>New job</Link>
             <a className="btn btn-outline btn-sm" href={ws.drive_link} target="_blank" rel="noreferrer">Open in Drive</a>
             <button className="btn btn-ghost btn-sm" onClick={reload} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
             <button className="btn btn-ghost btn-sm" onClick={() => setRemoving(true)}>Remove</button>

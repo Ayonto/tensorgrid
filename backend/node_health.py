@@ -18,6 +18,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 import config
+from job_execution import expire_jobs
 from models import Node, NodeTelemetry, Rental
 
 AGENT_STATES = ("online", "busy", "throttled", "offline")   # the states reports may change
@@ -76,6 +77,7 @@ def _watch(stop: threading.Event) -> None:
         db = SessionLocal()
         try:
             mark_offline(db)
+            expire_jobs(db, datetime.utcnow())
         except Exception as e:  # noqa: BLE001 — a DB hiccup must not kill the watcher
             print(f"[node health] check failed: {e}")
             db.rollback()

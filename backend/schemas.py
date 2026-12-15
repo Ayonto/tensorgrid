@@ -77,15 +77,17 @@ class NodeOwner(NodePublic):
 
 # ───────────────────────── F8 · Jobs ─────────────────────────
 class JobCreate(BaseModel):
-    rental_id: int
-    name: str
-    workspace_drive_folder: str | None = None
-    entry_command: str
-    arguments: str | None = None
-    python_version: str | None = None
-    dependency_file: str | None = None
-    output_dir: str = "outputs"
-    checkpoint_dir: str = "checkpoints"
+    model_config = ConfigDict(str_strip_whitespace=True, from_attributes=True)
+
+    rental_id: int = Field(gt=0)
+    name: str = Field(min_length=1, max_length=120)
+    workspace_drive_folder: str = Field(min_length=1, max_length=128)
+    entry_command: str = Field(min_length=1, max_length=300)
+    arguments: str | None = Field(default=None, max_length=500)
+    python_version: str = Field(pattern=r"^3\.\d{1,2}$")
+    dependency_file: str | None = Field(default=None, min_length=1, max_length=100)
+    output_dir: str = Field(default="outputs", min_length=1, max_length=120)
+    checkpoint_dir: str = Field(default="checkpoints", min_length=1, max_length=120)
     as_draft: bool = False
 
 
@@ -108,6 +110,16 @@ class JobOut(BaseModel):
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    stop_requested: bool = False
+    exit_code: int | None = None
+    message: str | None = None
+    workspace_id: int | None = None
+
+
+class LogChunk(BaseModel):
+    sequence: int = Field(ge=1, le=2147483647)
+    stream: Literal["stdout", "stderr", "worker"]
+    content: str = Field(min_length=1, max_length=15000)
 
 # ───────────────────────── F7 · Wallet ─────────────────────────
 class WalletOut(BaseModel):
@@ -337,6 +349,7 @@ class HeartbeatIn(BaseModel):
 class JobFinishIn(BaseModel):
     status: Literal["completed", "failed", "stopped", "interrupted"]
     exit_code: int | None = None
+    message: str | None = Field(default=None, max_length=500)
 
 
 # ───────────────────────── F4 · Resource estimation ─────────────────────────

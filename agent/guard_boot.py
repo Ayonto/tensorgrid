@@ -11,6 +11,7 @@ reaches <budget> blocked attempts it is stopped with exit code 86.
 import json
 import os
 import runpy
+import signal
 import sys
 
 STOP_EXIT_CODE = 86
@@ -108,6 +109,17 @@ def _hook(event: str, args):
 
 # The job runs from its own folder: its script dir first on sys.path, never the agent's.
 sys.argv = [script, *script_args]
+if hasattr(signal, "SIGBREAK"):
+    signal.signal(signal.SIGBREAK, signal.default_int_handler)
+# -S prevents wheel .pth startup code from running before the F3 hook. Python
+# before 3.14 also needs the venv prefix restored explicitly when -S is used.
+venv = os.path.join(root_arg, ".venv")
+if os.path.normcase(os.path.abspath(sys.executable)).startswith(os.path.normcase(venv + os.sep)):
+    sys.prefix = sys.exec_prefix = venv
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    lib = "Lib" if os.name == "nt" else os.path.join("lib", version)
+    sys.path.append(os.path.join(venv, lib, "site-packages"))
+sys.path.insert(0, root_arg)
 sys.path.insert(0, os.path.dirname(script))
 sys.addaudithook(_hook)
 runpy.run_path(script, run_name="__main__")
