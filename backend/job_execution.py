@@ -1,0 +1,118 @@
+"""F8 run validation and lifecycle shared by the researcher and worker routes."""
+from datetime import datetime, timedelta
+import re
+import shlex
+
+from fastapi import HTTPException
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from models import Job, JobRun, NodeTelemetry, Rental
+
+# Independent of node heartbeats. A worker can die while its telemetry stays online.
+CONTACT_TIMEOUT = timedelta(seconds=45)
+
+
+def relative_path(raw: str) -> str:
+    path = raw.replace("\\", "/").removeprefix("./").rstrip("/")
+    parts = path.split("/")
+    for part in parts:
+        if (not part or part in (".", "..") or part.endswith((" ", "."))
+                or re.search(r'[\x00-\x1f<>:"|?*]', part)
+                or re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", part)):
+            raise HTTPException(422, "Use relative workspace paths without parent or reserved components.")
+    if parts[0].casefold() in (".tmp", ".venv"):
+        raise HTTPException(422, "The .tmp and .venv folders are reserved for the worker.")
+    return path
+
+
+def validate_spec(spec, files: list[dict]):
+    try:
+        command = shlex.split(spec.entry_command)
+        args = shlex.split(spec.arguments or "")
+    except ValueError:
+        raise HTTPException(422, "Check the quotes in the entry command and arguments.")
+    if any("\0" in token for token in command + args):
+        raise HTTPException(422, "Command and arguments cannot contain null bytes.")
+    if command and re.fullmatch(r"python(?:3(?:\.\d+)?)?(?:\.exe)?", command[0], re.I):
+        interpreter = command.pop(0).lower().removesuffix(".exe")
+        if interpreter not in ("python", "python3", "python" + spec.python_version):
+            raise HTTPException(422, "The entry command and selected Python version disagree.")
+    if not command or not command[0].lower().endswith(".py"):
+        raise HTTPException(422, "Enter a Python script, for example python train.py.")
+    script = relative_path(command[0])
+    paths = set()
+    names = set()
+    for item in files:
+        if not item["copyable"]:
+            continue
+        path = relative_path(item["path"])
+        if path.casefold() in names or path != item["path"]:
+            raise HTTPException(422, "Remove duplicate or ambiguous file paths from the Drive folder.")
+        names.add(path.casefold())
+        paths.add(path)
+    if script not in paths:
+        raise HTTPException(422, "The entry script is missing from the selected Drive workspace.")
+    if spec.dependency_file:
+        spec.dependency_file = relative_path(spec.dependency_file)
+        if spec.dependency_file not in paths:
+            raise HTTPException(422, "The dependency file is missing from the selected Drive workspace.")
+    spec.output_dir = relative_path(spec.output_dir)
+    spec.checkpoint_dir = relative_path(spec.checkpoint_dir)
+    output = spec.output_dir.casefold() + "/"
+    checkpoint = spec.checkpoint_dir.casefold() + "/"
+    if output.startswith(checkpoint) or checkpoint.startswith(output):
+        raise HTTPException(422, "Choose separate, non-overlapping output and checkpoint folders.")
+    if any(output.startswith(name + "/") or checkpoint.startswith(name + "/") for name in names):
+        raise HTTPException(422, "An output or checkpoint folder conflicts with an existing file.")
+
+
+def time_left(rental, now):
+    if rental.status != "active" or not rental.ends_at:
+        return 0
+    return max(0, (rental.ends_at - now).total_seconds())
+
+
+def latest_report(db, node_id):
+    return (db.query(NodeTelemetry).filter(NodeTelemetry.node_id == node_id)
+            .order_by(NodeTelemetry.reported_at.desc(), NodeTelemetry.id.desc()).first())
+
+
+def worker_problem(db, node, now, max_age):
+    if not node or node.status not in ("busy", "online"):
+        return "The rented node is currently unavailable."
+    report = latest_report(db, node.id)
+    if not report or now - report.reported_at > max_age:
+        return "Waiting for a recent worker report."
+    if report.simulated:
+        return "A live GPU report is required to run a job."
+    return None
+
+
+def finish(job, run, status, when, message=None, exit_code=None):
+    job.status = status
+    job.finished_at = when
+    if job.started_at:
+        job.duration_seconds = max(0, int((when - job.started_at).total_seconds()))
+    if run:
+        run.active_node_id = None
+        run.exit_code = exit_code
+        run.message = message
+        run.stop_requested = False
+
+
+def expire_jobs(db: Session, now: datetime):
+    """Expire unclaimed jobs and abandon only runs whose control channel died."""
+    expired = (db.query(Rental.id).filter(or_(Rental.status != "active", Rental.ends_at.is_(None),
+                                              Rental.ends_at <= now)).scalar_subquery())
+    db.query(Job).filter(Job.status == "queued", Job.rental_id.in_(expired)).update(
+        {Job.status: "interrupted", Job.finished_at: now}, synchronize_session=False)
+    stale = (db.query(Job, JobRun).join(JobRun, JobRun.job_id == Job.id)
+             .filter(JobRun.active_node_id.isnot(None), JobRun.last_contact < now - CONTACT_TIMEOUT)
+             .with_for_update().all())
+    for job, run in stale:
+        if job.status == "running":
+            finish(job, run, "interrupted", run.last_contact, "Worker contact lost during execution or sync.")
+        else:
+            run.active_node_id = None
+    db.commit()

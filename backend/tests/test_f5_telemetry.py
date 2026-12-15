@@ -133,11 +133,11 @@ def test_long_history_is_thinned(db, client, setup):
 @pytest.fixture
 def queued_job(db, setup):
     rental = Rental(node_id=setup["node"], renter_id=setup["renter_id"], hours=2, locked_rate=95, max_cost=190,
-                    status="active")
+                    status="active", ends_at=datetime.utcnow() + timedelta(hours=2))
     db.add(rental)
     db.flush()
     job = Job(rental_id=rental.id, user_id=setup["renter_id"], name="resnet-test", entry_command="python train.py",
-              workspace_drive_folder="folder123", status="queued")
+              workspace_drive_folder="folder123", python_version="3.11", status="queued")
     db.add(job)
     db.commit()
     return job.id
@@ -145,23 +145,23 @@ def queued_job(db, setup):
 
 def test_agent_takes_queued_job_once(client, db, setup, queued_job):
     beat(client, setup)
-    r = client.get("/agent/jobs/next", headers=setup["key"])
+    r = client.get("/agent/jobs/next?protocol=2", headers=setup["key"])
     job = r.json()["job"]
     assert job["id"] == queued_job and job["entry_command"] == "python train.py" and job["has_workspace"]
     assert job["output_dir"] == "outputs"
     db.expire_all()
     assert db.get(Job, queued_job).status == "running"
-    assert client.get("/agent/jobs/next", headers=setup["key"]).json()["job"] is None
+    assert client.get("/agent/jobs/next?protocol=2", headers=setup["key"]).json()["job"] is None
 
 
 def test_throttled_node_gets_no_jobs(client, setup, queued_job):
     beat(client, setup, gpu_temp_c=90)
-    assert client.get("/agent/jobs/next", headers=setup["key"]).json()["job"] is None
+    assert client.get("/agent/jobs/next?protocol=2", headers=setup["key"]).json()["job"] is None
 
 
 def test_finish_job(client, db, setup, queued_job):
     beat(client, setup)
-    client.get("/agent/jobs/next", headers=setup["key"])
+    client.get("/agent/jobs/next?protocol=2", headers=setup["key"])
     r = client.post(f"/agent/jobs/{queued_job}/finish", json={"status": "completed", "exit_code": 0},
                     headers=setup["key"])
     assert r.status_code == 200 and r.json()["status"] == "completed"
@@ -174,7 +174,7 @@ def test_finish_job(client, db, setup, queued_job):
 
 def test_job_stopped_by_sandbox_keeps_its_state(client, db, setup, queued_job):
     beat(client, setup)
-    client.get("/agent/jobs/next", headers=setup["key"])
+    client.get("/agent/jobs/next?protocol=2", headers=setup["key"])
     db.get(Job, queued_job).status = "stopped"           # what POST /agent/violations does at the limit
     db.commit()
     r = client.post(f"/agent/jobs/{queued_job}/finish", json={"status": "failed"}, headers=setup["key"])

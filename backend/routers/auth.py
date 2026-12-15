@@ -59,7 +59,10 @@ def _verify_google(credential: str) -> dict:
     from google.oauth2 import id_token
 
     try:
-        return id_token.verify_oauth2_token(credential, google_requests.Request(), GOOGLE_CLIENT_ID)
+        # Allow a small clock difference between the API host and Google at sign-in.
+        return id_token.verify_oauth2_token(
+            credential, google_requests.Request(), GOOGLE_CLIENT_ID, clock_skew_in_seconds=5
+        )
     except ValueError as exc:
         raise HTTPException(status_code=401, detail=f"Google sign-in could not be verified: {exc}")
 

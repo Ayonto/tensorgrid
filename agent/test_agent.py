@@ -5,17 +5,43 @@ The platform is replaced by an in-memory fake; jobs really run in the F3 sandbox
 import os
 import sys
 import textwrap
+import threading
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import metrics  # noqa: E402
-from agent import ApiError, JobError, parse_entry, run_job, upload_results  # noqa: E402
+from agent import ApiError, JobError, heartbeats, parse_entry, run_job, upload_results  # noqa: E402
 from sandbox import JobWorkspace  # noqa: E402
 from test_sandbox import make_link  # noqa: E402
 
 
 # ── hardware readings ──
+def test_worker_can_request_a_report_before_next_interval():
+    sample_now, stop, received = threading.Event(), threading.Event(), threading.Event()
+    reports = []
+
+    class Reports:
+        def heartbeat(self, report):
+            reports.append(report)
+            received.set()
+            return {"status": "busy", "node_id": 1}
+
+    thread = threading.Thread(target=heartbeats, args=(Reports(), metrics.Sampler(simulate=True),
+                                                       [60], stop, sample_now), daemon=True)
+    thread.start()
+    try:
+        assert received.wait(2)
+        received.clear()
+        sample_now.set()
+        assert received.wait(2)
+        assert len(reports) == 2
+    finally:
+        stop.set()
+        sample_now.set()
+        thread.join(timeout=2)
+
+
 def test_no_gpu_means_simulated_and_labelled(monkeypatch):
     monkeypatch.setattr(metrics, "read_nvidia", lambda: None)
     report = metrics.Sampler(seed=1).read()
@@ -93,25 +119,33 @@ class FakePlatform:
         self.store = {f"id{i}": (p, d) for i, (p, d) in enumerate(files.items())}
         self.script_path, self.config_path = script_path, config_path
         self.uploads, self.violations, self.finished = {}, [], None
+        self.logs = []
 
     def files(self, job_id):
         return {"script_path": self.script_path, "config_path": self.config_path, "skipped": ["Notes"],
                 "files": [{"id": i, "path": p, "size": len(d), "signature": f"sig-{i}"}
                           for i, (p, d) in self.store.items()]}
 
-    def file_bytes(self, job_id, file_id, signature):
-        assert signature == f"sig-{file_id}"
-        return self.store[file_id][1]
+    def download(self, job_id, item, destination, check):
+        assert item["signature"] == f"sig-{item['id']}"
+        destination.write_bytes(self.store[item["id"]][1])
+
+    def control(self, job_id):
+        return {"action": None, "remaining_seconds": 60}
+
+    def append_log(self, job_id, sequence, stream, content):
+        self.logs.append((sequence, stream, content))
 
     def upload(self, job_id, path, data):
-        self.uploads[path] = data
+        self.uploads[path] = data.read_bytes()
         return {"id": len(self.uploads)}
 
     def violation(self, job_id, v):
         self.violations.append(v)
         return {}
 
-    def finish(self, job_id, status, exit_code):
+    def finish(self, job_id, status, exit_code, message):
+        self.message = message
         self.finished = (status, exit_code)
         return {"id": job_id, "status": status}
 
@@ -127,6 +161,7 @@ TRAIN = textwrap.dedent('''
     print("done", os.environ["TG_JOB_ID"])
 ''')
 JOB = {"id": 7, "name": "resnet", "entry_command": "python train.py", "arguments": None,
+       "python_version": f"{sys.version_info.major}.{sys.version_info.minor}", "remaining_seconds": 60,
        "output_dir": "outputs", "checkpoint_dir": "checkpoints", "has_workspace": True}
 
 
@@ -157,10 +192,11 @@ def test_job_that_snoops_is_stopped_and_reported(tmp_path):
     assert not (tmp_path / "work" / "job-7").exists()
 
 
-def test_failing_script_is_reported_as_failed(tmp_path):
-    p = FakePlatform({"train.py": b"raise SystemExit(3)"}, config_path=None)
+@pytest.mark.parametrize("exit_code", [3, 86])
+def test_failing_script_is_reported_as_failed(tmp_path, exit_code):
+    p = FakePlatform({"train.py": f"raise SystemExit({exit_code})".encode()}, config_path=None)
     status, _ = run(p, tmp_path)
-    assert status == "failed" and p.finished == ("failed", 3)
+    assert status == "failed" and p.finished == ("failed", exit_code)
 
 
 def test_missing_script_fails_without_running(tmp_path):
@@ -180,9 +216,10 @@ def test_marked_script_used_when_no_entry_command(tmp_path):
 def test_unsafe_file_paths_are_not_copied(tmp_path):
     p = FakePlatform({"train.py": b"print('hi')", "../escape.py": b"x"}, config_path=None)
     status, lines = run(p, tmp_path)
-    assert status == "completed"
+    assert status == "failed"
     assert not (tmp_path / "work" / "escape.py").exists()
-    assert any("not copied" in s and "escape.py" in s for s in lines)
+    assert any("escape.py" in s for s in lines)
+    assert p.violations[0]["attempted_path"] == "../escape.py"
 
 
 def test_platform_refusal_ends_job_as_failed(tmp_path):
@@ -205,3 +242,81 @@ def test_links_inside_outputs_are_not_uploaded(tmp_path):
             pytest.skip("cannot create links here")
         sent = upload_results(p, ws, 9, ["outputs", "checkpoints"], say=lambda s: None)
     assert sent == 1 and list(p.uploads) == ["outputs/real.txt"]
+
+
+@pytest.mark.parametrize("action", ["stopped", "interrupted"])
+def test_shutdown_reaps_real_process_and_saves_both_directories(tmp_path, action):
+    class Controlled(FakePlatform):
+        def control(self, job_id):
+            running = any("started" in text for _, _, text in self.logs)
+            return {"action": action if running else None, "remaining_seconds": 30}
+
+        def finish(self, job_id, status, exit_code, message):
+            assert set(self.uploads) == {"out/data", "ckpt/weights"}
+            return super().finish(job_id, status, exit_code, message)
+
+    script = b"""
+import os, sys, time
+from pathlib import Path
+assert Path(sys.prefix).resolve() == (Path.cwd() / '.venv').resolve()
+assert sys.argv[1:] == ['--run', 'first trial']
+try:
+    Path('../outside').read_text()
+except PermissionError:
+    pass
+Path(os.environ['TG_OUTPUT_DIR'], 'data').write_text('partial')
+Path(os.environ['TG_CHECKPOINT_DIR'], 'weights').write_bytes(b'123')
+print('started', 1, 2)
+print('diagnostic', 3, 4, file=sys.stderr)
+time.sleep(8)
+Path('out/data').write_text('finished')
+"""
+    p = Controlled({"train.py": script})
+    status, lines = run(p, tmp_path, {**JOB, "output_dir": "out", "checkpoint_dir": "ckpt",
+                                      "arguments": '--run "first trial"'})
+    assert status == action, lines
+    assert any(event["attempted_path"].endswith("outside") for event in p.violations)
+    assert p.uploads["out/data"] == b"partial"
+    assert any(stream == "stdout" and "started 1 2" in text for _, stream, text in p.logs)
+    assert any(stream == "stderr" and "diagnostic 3 4" in text for _, stream, text in p.logs)
+    assert not (tmp_path / "work" / "job-7").exists()
+
+
+def test_partial_progress_reaches_studio_before_process_exit(tmp_path):
+    class WatchProgress(FakePlatform):
+        def control(self, job_id):
+            ready = "preparing dataset" in "".join(text for _, stream, text in self.logs if stream == "stdout")
+            return {"action": "stopped" if ready else None, "remaining_seconds": 30}
+
+    p = WatchProgress({"train.py": b"import time; print('preparing dataset', end='', flush=True); time.sleep(5)"})
+    assert run(p, tmp_path)[0] == "stopped"
+
+
+def test_extension_updates_local_deadline(tmp_path):
+    class Extended(FakePlatform):
+        calls = 0
+
+        def control(self, job_id):
+            self.calls += 1
+            return {"action": None, "remaining_seconds": 1.2 if self.calls == 1 else 60}
+
+    p = Extended({"train.py": b"import time; time.sleep(1.5); print('done')"})
+    assert run(p, tmp_path)[0] == "completed"
+    assert p.calls > 1
+
+
+def test_invalid_dependency_cannot_run_install_commands(tmp_path):
+    p = FakePlatform({"train.py": b"print('unexpected')", "deps.txt": b"--target ../outside"})
+    status, _ = run(p, tmp_path, {**JOB, "dependency_file": "deps.txt"})
+    assert status == "failed" and "dependency" in p.message
+    assert not any("unexpected" in text for _, _, text in p.logs)
+
+
+def test_upload_failure_is_not_success(tmp_path):
+    class Refused(FakePlatform):
+        def upload(self, job_id, path, data):
+            raise ApiError(403, "Access refused")
+
+    p = Refused({"train.py": b"open('outputs/model', 'w').write('trained')"})
+    assert run(p, tmp_path)[0] == "failed"
+    assert "synchronization failed" in p.message

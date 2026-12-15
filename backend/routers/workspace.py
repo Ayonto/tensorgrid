@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from deps import get_agent_node, get_current_user
-from models import Job, Node, Rental, User, WorkspaceViolation
+from models import Job, JobRun, Node, Rental, User, WorkspaceViolation
 
 # Same limit the sandbox enforces locally: this many blocked attempts stop a job.
 MAX_VIOLATIONS = 3
@@ -59,7 +59,12 @@ def report_violation(payload: ViolationReport, db: Session = Depends(get_db),
     if job is not None:
         count = db.query(WorkspaceViolation).filter(WorkspaceViolation.job_id == job.id).count()
         if count >= MAX_VIOLATIONS and job.status in ("queued", "running"):
-            job.status, job.finished_at = "stopped", datetime.utcnow()
+            run = db.get(JobRun, job.id)
+            if run and run.active_node_id:
+                # Keep Drive writes open until the worker has synchronized its files.
+                run.stop_requested = True
+            else:
+                job.status, job.finished_at = "stopped", datetime.utcnow()
             v.job_stopped = stop = True
     db.commit()
     return {"id": v.id, "violation_count": count, "max_violations": MAX_VIOLATIONS,

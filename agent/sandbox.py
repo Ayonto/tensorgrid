@@ -22,10 +22,11 @@ import json
 import ntpath
 import os
 import stat
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from execution import supervise
 
 MAX_VIOLATIONS = 3          # same limit the platform uses (backend/routers/workspace.py)
 STOP_EXIT_CODE = 86         # exit code guard_boot.py uses when it stops a job
@@ -162,7 +163,8 @@ class JobWorkspace:
 
     # ── running the job ──
     def run_python(self, script: str, args: list[str] | tuple = (), timeout: float | None = None,
-                   python: str = sys.executable, env: dict | None = None) -> RunResult:
+                   python: str = sys.executable, env: dict | None = None, *, check=lambda: None,
+                   emit=None) -> RunResult:
         entry = self.resolve(script, "run")
         if self.should_stop:
             return RunResult(STOP_EXIT_CODE, "", "job stopped before start: too many blocked accesses")
@@ -172,21 +174,30 @@ class JobWorkspace:
             **{str(k): str(v) for k, v in (env or {}).items()},
             "PATH": os.path.dirname(python),
             "TEMP": tmp, "TMP": tmp, "TMPDIR": tmp, "HOME": tmp, "USERPROFILE": tmp,
-            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
+            "CUDA_CACHE_PATH": tmp, "CUDA_VISIBLE_DEVICES": "0",
         }
         if os.name == "nt":
             env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", r"C:\Windows")
         self.log.unlink(missing_ok=True)
-        proc = subprocess.run(
-            [python, "-I", str(GUARD), str(self.root), str(self.log), str(budget), str(entry), *args],
-            cwd=self.root, env=env, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=timeout,
-        )
+        captured = {"stdout": [], "stderr": []}
+        if emit is None:
+            def emit(stream, text):
+                captured[stream].append(text)
+        command = [python, "-I", "-S", "-B", "-u", "-X", "utf8", str(GUARD), str(self.root),
+                   str(self.log), str(budget), str(entry), *args]
         blocked = []
-        if self.log.exists():
-            blocked = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines() if line]
-        self.violations.extend(blocked)
-        return RunResult(proc.returncode, proc.stdout, proc.stderr, blocked)
+        try:
+            code = supervise(command, self.root, env, check, emit, timeout)
+        finally:
+            # Cancellation raises out of supervise. Collect any F3 events before cleanup.
+            if self.log.exists():
+                for line in self.log.read_text(encoding="utf-8").splitlines():
+                    try:
+                        blocked.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue  # forced termination can leave a partial final line
+            self.violations.extend(blocked)
+        return RunResult(code, "".join(captured["stdout"]), "".join(captured["stderr"]), blocked)
 
 
 def cleanup_stale(base_dir: str | os.PathLike) -> list[str]:

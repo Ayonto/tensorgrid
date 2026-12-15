@@ -32,21 +32,14 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from metrics import Sampler
+from execution import Cancelled, Control, JobError, prepare
+from metrics import Sampler, read_nvidia
 from sandbox import JobWorkspace, PathViolation, _is_link, cleanup_stale, is_inside
-
-MAX_UPLOAD_MB = 100           # same limit as the platform
-JOB_TIMEOUT_HOURS = 24
-
 
 class ApiError(Exception):
     def __init__(self, status: int, detail: str):
         super().__init__(f"{status}: {detail}")
         self.status, self.detail = status, detail
-
-
-class JobError(Exception):
-    """The job cannot run as specified (missing script, bad entry command…)."""
 
 
 class Platform:
@@ -55,7 +48,8 @@ class Platform:
     def __init__(self, api: str, key: str, timeout: float = 60):
         self.api, self.key, self.timeout = api.rstrip("/"), key, timeout
 
-    def _call(self, method: str, path: str, body=None, raw: bytes | None = None, params: dict | None = None):
+    def _call(self, method: str, path: str, body=None, raw=None, params=None,
+              timeout=None, destination=None, check=None):
         url = self.api + path + (f"?{urllib.parse.urlencode(params)}" if params else "")
         headers = {"X-Agent-Key": self.key}
         data = raw
@@ -63,9 +57,16 @@ class Platform:
             data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
         elif raw is not None:
             headers["Content-Type"] = "application/octet-stream"
+            headers["Content-Length"] = str(os.fstat(raw.fileno()).st_size)
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+                if destination is not None:
+                    with destination.open("xb") as target:
+                        while chunk := r.read(1024 * 1024):
+                            check()
+                            target.write(chunk)
+                    return
                 payload = r.read()
                 is_json = r.headers.get("Content-Type", "").startswith("application/json")
                 return json.loads(payload) if is_json else payload
@@ -81,23 +82,45 @@ class Platform:
         return self._call("POST", "/agent/heartbeat", body=report)
 
     def next_job(self) -> dict | None:
-        return self._call("GET", "/agent/jobs/next")["job"]
+        return self._call("GET", "/agent/jobs/next", params={"protocol": 2})["job"]
 
     def files(self, job_id: int) -> dict:
         return self._call("GET", f"/agent/jobs/{job_id}/files")
 
-    def file_bytes(self, job_id: int, file_id: str, signature: str) -> bytes:
-        return self._call("GET", f"/agent/jobs/{job_id}/files/{urllib.parse.quote(file_id)}",
-                          params={"signature": signature})
+    def download(self, job_id, item, destination, check):
+        file_id = urllib.parse.quote(item["id"], safe="")
+        self._call("GET", f"/agent/jobs/{job_id}/files/{file_id}", params={"signature": item["signature"]},
+                   destination=destination, check=check)
+        if destination.stat().st_size != item["size"]:
+            raise JobError(f"Workspace file changed during download: {item['path']}. Submit again.")
 
-    def upload(self, job_id: int, path: str, data: bytes) -> dict:
-        return self._call("POST", f"/agent/jobs/{job_id}/outputs", raw=data, params={"path": path})
+    def upload(self, job_id: int, path: str, source: Path) -> dict:
+        with source.open("rb") as data:
+            return self._call("POST", f"/agent/jobs/{job_id}/outputs", raw=data, params={"path": path}, timeout=600)
+
+    def control(self, job_id):
+        return self._call("POST", f"/agent/jobs/{job_id}/control", timeout=4)
+
+    def append_log(self, job_id, sequence, stream, content):
+        return self._call("POST", f"/agent/jobs/{job_id}/logs", timeout=5,
+                          body={"stream": stream, "content": content, "sequence": sequence})
 
     def violation(self, job_id: int, v: dict) -> dict:
         return self._call("POST", "/agent/violations", body={**v, "job_id": job_id})
 
-    def finish(self, job_id: int, status: str, exit_code: int | None) -> dict:
-        return self._call("POST", f"/agent/jobs/{job_id}/finish", body={"status": status, "exit_code": exit_code})
+    def finish(self, job_id, status, exit_code, message):
+        return self._call("POST", f"/agent/jobs/{job_id}/finish",
+                          body={"status": status, "exit_code": exit_code, "message": message})
+
+
+def retry(operation, *args):
+    for attempt in range(3):
+        try:
+            return operation(*args)
+        except (OSError, ApiError) as exc:
+            if attempt == 2 or (isinstance(exc, ApiError) and exc.status < 500):
+                raise
+            time.sleep(0.5 * (attempt + 1))
 
 
 def log(msg: str) -> None:
@@ -122,6 +145,7 @@ def parse_entry(entry: str | None, arguments: str | None, marked_script: str | N
 def upload_results(api: Platform, ws: JobWorkspace, job_id: int, folders: list[str], say=log) -> int:
     """Upload every regular file in the job's output folders. Links are never followed."""
     sent = 0
+    failures = []
     for folder in folders:
         base = ws.resolve(folder, "upload")
         if not base.is_dir():
@@ -134,76 +158,118 @@ def upload_results(api: Platform, ws: JobWorkspace, job_id: int, folders: list[s
                 if _is_link(full) or not is_inside(full, ws.root):
                     say(f"  not uploaded (link): {rel}")
                     continue
-                if os.path.getsize(full) > MAX_UPLOAD_MB * 1024 * 1024:
-                    say(f"  not uploaded (over {MAX_UPLOAD_MB} MB): {rel}")
+                if not os.path.isfile(full):
                     continue
-                api.upload(job_id, rel, Path(full).read_bytes())
-                sent += 1
+                try:
+                    retry(api.upload, job_id, rel, Path(full))
+                    sent += 1
+                except (ApiError, OSError) as exc:
+                    # A single bad file must not prevent saving later checkpoints.
+                    failures.append(f"{rel}: {exc}")
+    if failures:
+        raise JobError(f"Drive synchronization failed for {len(failures)} file(s). {failures[0]}")
     return sent
 
 
-def run_job(api: Platform, job: dict, work_dir: str | Path, say=log,
-            timeout: float | None = JOB_TIMEOUT_HOURS * 3600) -> str:
-    """Run one job end to end; returns the final status reported to the platform."""
-    jid, status, code = job["id"], "failed", None
+def _stage(api, job_id, ws, check, say):
+    manifest = api.files(job_id)
+    for item in manifest["files"]:
+        check()
+        path = item["path"]
+        target = ws.resolve(path, "download")
+        if target.relative_to(ws.root).parts[0].casefold() in (".tmp", ".venv"):
+            raise JobError("The workspace contains reserved runtime directories.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        api.download(job_id, item, target, check)
+    skipped = len(manifest.get("skipped", []))
+    say(f"  copied {len(manifest['files'])} workspace file(s) from Google Drive"
+        + (f", {skipped} Google Docs file(s) skipped" if skipped else ""))
+    return manifest
+
+
+def _execute(api, job, ws, control, emit, say, timeout):
+    jid = job["id"]
+    control.check()
+    manifest = _stage(api, jid, ws, control.check, say)
+    script, args = parse_entry(job["entry_command"], job.get("arguments"), manifest.get("script_path"))
+    if not ws.resolve(script, "run").is_file():
+        raise JobError(f"{script} is not in the workspace")
+    folders = [job["output_dir"], job["checkpoint_dir"]]
+    for folder in folders:
+        ws.resolve(folder, "mkdir").mkdir(parents=True, exist_ok=True)
+    env = {"TG_JOB_ID": jid, "TG_OUTPUT_DIR": folders[0], "TG_CHECKPOINT_DIR": folders[1]}
+    if manifest.get("config_path"):
+        env["TG_CONFIG_FILE"] = manifest["config_path"]
+    try:
+        python = prepare(ws, job["python_version"], job.get("dependency_file"), control.check, emit)
+        emit("worker", f"Running {script}\n")
+        result = ws.run_python(script, args, timeout, python, env, check=control.check, emit=emit)
+        code = result.returncode
+        status = "completed" if code == 0 else "failed"
+        message = None if code == 0 else f"Python exited with code {code}."
+        # A training script can independently exit with the F3 guard's exit code.
+        if result.stopped and ws.should_stop:
+            status = "stopped"
+            message = "Stopped after repeated workspace violations."
+    except Cancelled as exc:
+        status, code, message = exc.status, None, str(exc)
+    finally:
+        # The process has exited and its writers are closed. Keep the assignment
+        # open while synchronizing even when it ended because of cancellation.
+        try:
+            count = upload_results(api, ws, jid, folders, say)
+            say(f"  saved {count} result file(s) to Google Drive")
+        except (OSError, ApiError, PathViolation) as exc:
+            raise JobError(f"Drive synchronization failed: {exc}") from exc
+    return status, code, message
+
+
+def run_job(api: Platform, job: dict, work_dir: str | Path, say=log, timeout=None) -> str:
+    """Execute a claimed job and acknowledge its final state only after synchronization."""
+    jid = job["id"]
+    status, code, message = "failed", None, None
+    shutting_down = False
+    sequence = 0
+    log_lock = threading.Lock()
+
+    def emit(stream, text):
+        nonlocal sequence
+        with log_lock:
+            sequence += 1
+            retry(api.append_log, jid, sequence, stream, text)
+
     say(f"job {jid} '{job['name']}' started")
     try:
-        with JobWorkspace(work_dir, jid) as ws:
-            say(f"  isolated folder: {ws.root}")
-            manifest = {"script_path": None, "config_path": None, "files": [], "skipped": []}
-            if job.get("has_workspace"):
-                manifest = api.files(jid)
-                copied = 0
-                for f in manifest["files"]:
-                    try:
-                        ws.write_file(f["path"], api.file_bytes(jid, f["id"], f["signature"]))
-                        copied += 1
-                    except PathViolation as e:
-                        say(f"  not copied ({e.reason}): {f['path']}")
-                say(f"  copied {copied} workspace file(s) from Google Drive"
-                    + (f", {len(manifest['skipped'])} Google Docs file(s) skipped" if manifest.get("skipped") else ""))
-            script, args = parse_entry(job.get("entry_command"), job.get("arguments"), manifest.get("script_path"))
-            if not ws.resolve(script, "run").is_file():
-                raise JobError(f"{script} is not in the workspace")
-            folders = [job.get("output_dir") or "outputs", job.get("checkpoint_dir") or "checkpoints"]
-            for d in folders:
-                ws.resolve(d, "mkdir").mkdir(parents=True, exist_ok=True)
-            env = {"TG_JOB_ID": jid, "TG_OUTPUT_DIR": folders[0], "TG_CHECKPOINT_DIR": folders[1]}
-            if manifest.get("config_path"):
-                env["TG_CONFIG_FILE"] = manifest["config_path"]
-
-            say(f"  running: python {' '.join([script, *args])}")
-            result = ws.run_python(script, args, timeout=timeout, env=env)
-            for line in result.stdout.strip().splitlines()[-10:]:
-                say(f"  | {line}")
-            if result.returncode not in (0, 86) and result.stderr.strip():
-                say(f"  ! {result.stderr.strip().splitlines()[-1]}")
-            for v in result.blocked:
-                api.violation(jid, v)
-            if result.blocked:
-                say(f"  {len(result.blocked)} blocked file access(es) reported")
-            say(f"  saved {upload_results(api, ws, jid, folders, say)} result file(s) to Google Drive")
-            code = result.returncode
-            status = "stopped" if result.stopped else ("completed" if code == 0 else "failed")
-        say(f"  folder removed: {not ws.root.exists()}")
-    except (JobError, PathViolation) as e:
-        say(f"  cannot run: {e}")
-    except ApiError as e:
-        say(f"  platform refused: {e.detail}")
-    except Exception as e:  # noqa: BLE001 — any crash still ends the job cleanly
-        say(f"  agent error: {e!r}")
+        with Control(api, job) as control, JobWorkspace(work_dir, jid) as ws:
+            try:
+                status, code, message = _execute(api, job, ws, control, emit, say, timeout)
+            finally:
+                for violation in ws.violations:
+                    api.violation(jid, violation)
+    except Cancelled as exc:
+        status, message = exc.status, str(exc)
+    except KeyboardInterrupt:
+        shutting_down = True
+        status, message = "interrupted", "Worker shut down."
+    except Exception as exc:
+        status, message = "failed", str(exc) or type(exc).__name__
+    if message:
+        say(f"  {message}")
+        message = message[:500]
     try:
-        status = api.finish(jid, status, code)["status"]
-    except (ApiError, OSError) as e:
-        say(f"  could not report the result: {e}")
+        status = retry(api.finish, jid, status, code, message)["status"]
+    except (ApiError, OSError) as exc:
+        say(f"  could not report the result: {exc}")
     say(f"job {jid} ended: {status}")
+    if shutting_down:
+        raise KeyboardInterrupt
     return status
 
 
-# ─────────────── the agent loop ───────────────
-def heartbeats(api: Platform, sampler: Sampler, every: list, stop: threading.Event) -> None:
+def heartbeats(api: Platform, sampler: Sampler, every: list, stop: threading.Event,
+               sample_now: threading.Event | None = None) -> None:
     last = None
-    while True:
+    while not stop.is_set():
         try:
             r = api.heartbeat(sampler.read())
             every[0] = r.get("report_every_seconds", every[0])
@@ -218,8 +284,11 @@ def heartbeats(api: Platform, sampler: Sampler, every: list, stop: threading.Eve
                 return
         except OSError as e:
             log(f"platform unreachable ({getattr(e, 'reason', e)}); retrying")
-        if stop.wait(every[0]):
-            return
+        if sample_now is None:
+            stop.wait(every[0])
+        else:
+            sample_now.wait(every[0])
+            sample_now.clear()
 
 
 def main(argv=None) -> int:
@@ -251,16 +320,19 @@ def main(argv=None) -> int:
     if removed:
         log(f"removed {len(removed)} leftover job folder(s) from an earlier run")
     stop, every = threading.Event(), [10]
-    threading.Thread(target=heartbeats, args=(api, sampler, every, stop), daemon=True).start()
+    sample_now = threading.Event()
+    threading.Thread(target=heartbeats, args=(api, sampler, every, stop, sample_now), daemon=True).start()
     try:
         while not stop.wait(every[0]):
-            if args.no_jobs:
+            if args.no_jobs or args.simulate or not read_nvidia():
                 continue
             try:
                 job = api.next_job()
             except (ApiError, OSError):
                 continue                       # the heartbeat thread already reports connection problems
             if job:
+                # Short jobs can finish before the next scheduled F5 heartbeat.
+                sample_now.set()
                 run_job(api, job, args.work_dir)
     except KeyboardInterrupt:
         log("stopping")
