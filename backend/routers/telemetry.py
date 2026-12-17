@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import node_health
+from billing import lock_node, settle_if_due
 from database import get_db
 from deps import get_agent_node, get_current_user, require_host
 from job_execution import finish, latest_report, time_left, worker_problem
@@ -56,7 +57,12 @@ def _timing() -> dict:
 # ─────────────── worker agent (X-Agent-Key) ───────────────
 @router.post("/agent/heartbeat", summary="[worker agent] Report hardware usage; returns the node's state")
 def heartbeat(payload: HeartbeatIn, db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
+    node = lock_node(db, node.id)
     now = datetime.utcnow()
+    # Check the previous report before accepting a reconnect or pruning history.
+    active = db.query(Rental).filter_by(node_id=node.id, status="active").with_for_update().all()
+    for rental in active:
+        settle_if_due(db, rental, node, now, invalid_report=payload.simulated)
     db.add(NodeTelemetry(node_id=node.id, reported_at=now, **payload.model_dump(
         exclude={"cuda_version", "driver_version"})))
     if payload.cuda_version:

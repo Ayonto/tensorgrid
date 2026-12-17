@@ -11,6 +11,7 @@ A node's state follows its agent:
 node whose agent stops is marked offline even if nobody is looking at it.
 """
 import threading
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 
@@ -18,6 +19,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 import config
+from billing import lock_node, lock_rental, report_timeout, settle_if_due
 from job_execution import expire_jobs
 from models import Node, NodeTelemetry, Rental
 
@@ -30,7 +32,7 @@ def report_every() -> int:
 
 
 def offline_after() -> timedelta:
-    return timedelta(seconds=config.AGENT_REPORT_SECONDS * config.AGENT_MISSED_REPORTS)
+    return report_timeout()
 
 
 def state_from_report(db: Session, node: Node, gpu_temp_c: float) -> str:
@@ -39,7 +41,7 @@ def state_from_report(db: Session, node: Node, gpu_temp_c: float) -> str:
         return node.status
     if node.temperature_limit_c and gpu_temp_c >= node.temperature_limit_c:
         return "throttled"
-    active = db.query(Rental).filter(Rental.node_id == node.id, Rental.status == "active").count()
+    active = db.query(Rental.id).filter_by(node_id=node.id, status="active").with_for_update().first()
     return "busy" if active else "online"
 
 
@@ -56,12 +58,31 @@ def mark_offline(db: Session, now: datetime | None = None) -> list[int]:
     now = now or datetime.utcnow()
     nodes = db.query(Node).filter(Node.status.in_(("online", "busy", "throttled"))).all()
     last = last_reports(db, [n.id for n in nodes])
-    gone = [n for n in nodes if last.get(n.id) is None or now - last[n.id] > offline_after()]
-    for n in gone:
-        n.status = "offline"
-    if gone:
+    candidates = [n.id for n in nodes if last.get(n.id) is None or now - last[n.id] > offline_after()]
+    gone = []
+    for node_id in candidates:
+        node = lock_node(db, node_id)
+        report = (db.query(NodeTelemetry.reported_at).filter_by(node_id=node_id)
+                  .order_by(NodeTelemetry.reported_at.desc()).with_for_update().first())
+        if node.status in ("online", "busy", "throttled") and (not report or now - report[0] > offline_after()):
+            node.status = "offline"
+            gone.append(node.id)
         db.commit()
-    return [n.id for n in gone]
+    settle_rentals(db, now)
+    return gone
+
+
+def settle_rentals(db, now):
+    # Run even if nobody has the UI open. Recover missed expirations after restart.
+    ids = db.query(Rental.id).filter(Rental.status == "active", Rental.escrow_txn_id.isnot(None)).all()
+    for (rental_id,) in ids:
+        try:
+            rental, node = lock_rental(db, rental_id)
+            settle_if_due(db, rental, node, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            logging.exception("Failed to settle rental %s. Will retry on next pass.", rental_id)
 
 
 def prune(db: Session, node_id: int, now: datetime | None = None) -> None:

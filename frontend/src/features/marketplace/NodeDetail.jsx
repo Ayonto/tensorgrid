@@ -1,7 +1,7 @@
 import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../../core/auth'
 import { bdt, monthYear } from '../../core/format'
-import { Alert, Loading, StatusBadge } from '../../core/ui'
+import { Alert, Loading, NodeStatus } from '../../core/ui'
 import { useFetch } from '../../core/useFetch'
 import { Reputation } from './Marketplace'
 
@@ -10,12 +10,12 @@ const Spec = ({ k, v }) => <div className="spec"><span className="k">{k}</span><
 export default function NodeDetail() {
   const { nodeId } = useParams()
   const { user } = useAuth()
-  const { data: node, error, loading } = useFetch(`/nodes/${nodeId}`)
+  const { data: node, error, loading, reload } = useFetch(`/nodes/${nodeId}`)
   if (loading) return <Loading />
   if (error) return <><div className="breadcrumb"><Link to="/marketplace"><b>Marketplace</b></Link></div><Alert>{error}</Alert></>
 
   const mine = node.host_id === user.id
-  const available = node.status === 'online' && node.accept_new_rentals
+  const available = node.rental_available
   const sessions = node.sessions_count
   const uptime = sessions ? Math.round((100 * (sessions - node.interrupted_count)) / sessions) : null
 
@@ -26,7 +26,7 @@ export default function NodeDetail() {
         <div>
           <h1>{node.gpu_model} · {node.vram_gb} GB</h1>
           <p className="row gap-sm wrap" style={{ alignItems: 'center' }}>
-            <span>Hosted by {node.host_name}</span>·<StatusBadge status={node.status} />·<Reputation node={node} />
+            <span>Hosted by {node.host_name}</span>·<NodeStatus node={node} />·<Reputation node={node} />
           </p>
         </div>
         <div className="actions">
@@ -78,11 +78,13 @@ export default function NodeDetail() {
           <div className="card stack">
             <div className="section-title">Pricing</div>
             <div className="price" style={{ fontSize: 30 }}>{bdt(node.hourly_rate)}<span className="u">/hr</span></div>
-            <div className="empty-note">Example: a 3-hour rental reserves ≈ {bdt(node.hourly_rate * 3)} in escrow</div>
-            <div className="divider" style={{ margin: 0 }} />
-            <button className="btn btn-primary btn-block btn-lg" disabled>
-              {available ? 'Rent this GPU' : 'Not available right now'}
-            </button>
+            {mine ? <Link className="btn btn-outline btn-block" to={'/host/rentals?node=' + node.id}>Manage pricing &amp; rentals</Link>
+              : available ? <>
+                <small className="muted">{node.auto_accept ? 'Starts immediately' : 'Host approval required'} · Billed per minute</small>
+                <Link className="btn btn-primary btn-block btn-lg" to={'/rentals/new/' + node.id}>Rent this GPU</Link>
+              </> : <div className="help">{!node.accept_new_rentals ? 'The host has paused rentals.' :
+                node.status === 'online' ? 'Waiting for a recent live GPU report.' : 'This node is unavailable.'}{' '}
+                <button className="btn-link" onClick={reload}>Check again</button></div>}
           </div>
           <div className="card stack">
             <div className="section-title">Node reputation</div>

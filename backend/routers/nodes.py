@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from billing import available_node_ids, lock_node
 from database import get_db
 from deps import get_current_user, require_host
 from models import Node, Rental, User, WorkspaceViolation
@@ -41,7 +42,7 @@ def _host_reputation(db: Session, host_ids: set[int]) -> dict[int, tuple[float |
     return out
 
 
-def _serialize(node: Node, *, with_key: bool = False, reputation: tuple | None = None) -> dict:
+def _serialize(node: Node, *, with_key: bool = False, reputation: tuple | None = None, available=False) -> dict:
     score, host_sessions = reputation or (None, 0)
     data = {
         "id": node.id,
@@ -57,6 +58,8 @@ def _serialize(node: Node, *, with_key: bool = False, reputation: tuple | None =
         "hourly_rate": float(node.hourly_rate),
         "temperature_limit_c": node.temperature_limit_c,
         "accept_new_rentals": node.accept_new_rentals,
+        "auto_accept": node.auto_accept,
+        "rental_available": available,
         "status": node.status,
         "cuda_version": node.cuda_version,
         "driver_version": node.driver_version,
@@ -78,7 +81,7 @@ def list_nodes(
     min_vram: int | None = Query(default=None, ge=0, description="Minimum VRAM in GB"),
     max_price: float | None = Query(default=None, gt=0, description="Max BDT/hr"),
     q: str | None = Query(default=None, max_length=100, description="Search GPU model"),
-    online_only: bool = Query(default=False, description="Only nodes available to rent right now"),
+    online_only: bool = Query(default=False, description="Only online nodes accepting rentals"),
     sort: str = Query(default="price_asc", pattern="^(price_asc|price_desc|vram_desc|vram_asc)$"),
 ):
     query = db.query(Node).filter(Node.status.notin_(HIDDEN))
@@ -92,15 +95,17 @@ def list_nodes(
         query = query.filter(Node.status == "online", Node.accept_new_rentals.is_(True))
     nodes = query.order_by(SORTS[sort], Node.id.asc()).all()
     rep = _host_reputation(db, {n.host_id for n in nodes})
-    return [_serialize(n, reputation=rep.get(n.host_id)) for n in nodes]
+    ready = available_node_ids(db, nodes)
+    return [_serialize(n, reputation=rep.get(n.host_id), available=n.id in ready) for n in nodes]
 
 
 @router.get("/mine", response_model=list[NodeOwner], summary="My Nodes (host)")
-def my_nodes(db: Session = Depends(get_db), host: User = Depends(require_host)):
+def my_nodes(db: Session = Depends(get_db), host: User = Depends(require_host), include_keys: bool = True):
     nodes = (db.query(Node).filter(Node.host_id == host.id, Node.status != "removed")
              .order_by(Node.created_at.desc()).all())
     rep = _host_reputation(db, {host.id}).get(host.id)
-    return [_serialize(n, with_key=True, reputation=rep) for n in nodes]
+    ready = available_node_ids(db, nodes)
+    return [_serialize(n, with_key=include_keys, reputation=rep, available=n.id in ready) for n in nodes]
 
 
 @router.get("/{node_id}", response_model=NodePublic, summary="Node detail")
@@ -108,7 +113,8 @@ def get_node(node_id: int, db: Session = Depends(get_db), _: User = Depends(get_
     node = db.get(Node, node_id)
     if node is None or node.status in HIDDEN:
         raise HTTPException(status_code=404, detail="Node not found.")
-    return _serialize(node, reputation=_host_reputation(db, {node.host_id}).get(node.host_id))
+    return _serialize(node, reputation=_host_reputation(db, {node.host_id}).get(node.host_id),
+                      available=node.id in available_node_ids(db, [node]))
 
 
 @router.post("", response_model=NodeOwner, status_code=status.HTTP_201_CREATED,
@@ -126,6 +132,7 @@ def register_node(payload: NodeCreate, db: Session = Depends(get_db), host: User
         hourly_rate=payload.hourly_rate,
         temperature_limit_c=payload.temperature_limit_c,
         accept_new_rentals=payload.accept_new_rentals,
+        auto_accept=payload.auto_accept,
         status="offline",  # stays offline until the worker agent's first heartbeat
         agent_api_key="tg_live_" + secrets.token_hex(8),
     )
@@ -138,22 +145,24 @@ def register_node(payload: NodeCreate, db: Session = Depends(get_db), host: User
 @router.put("/{node_id}", response_model=NodeOwner, summary="Edit a node (host, owner)")
 def update_node(node_id: int, payload: NodeUpdate, db: Session = Depends(get_db),
                 host: User = Depends(require_host)):
-    node = db.get(Node, node_id)
-    if node is None or node.status == "removed":
+    node = lock_node(db, node_id)
+    if node.status == "removed":
         raise HTTPException(status_code=404, detail="Node not found.")
     if node.host_id != host.id:
         raise HTTPException(status_code=403, detail="You can only edit your own nodes.")
     for field, value in payload.model_dump(exclude_unset=True).items():
+        if value is None and field not in ("storage", "temperature_limit_c"):
+            raise HTTPException(422, f"{field} cannot be null.")
         setattr(node, field, value)
     db.commit()
     db.refresh(node)
-    return _serialize(node, with_key=True)
+    return _serialize(node, with_key=True, available=node.id in available_node_ids(db, [node]))
 
 
 @router.delete("/{node_id}", summary="Remove a node (host, owner)")
 def delete_node(node_id: int, db: Session = Depends(get_db), host: User = Depends(require_host)):
-    node = db.get(Node, node_id)
-    if node is None or node.status == "removed":
+    node = lock_node(db, node_id)
+    if node.status == "removed":
         raise HTTPException(status_code=404, detail="Node not found.")
     if node.host_id != host.id:
         raise HTTPException(status_code=403, detail="You can only delete your own nodes.")

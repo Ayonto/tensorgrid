@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../core/auth'
 import { bdt, initials } from '../../core/format'
-import { Alert, Empty, Loading, StatusBadge, Switch } from '../../core/ui'
+import { Alert, Empty, Loading, NodeStatus, Switch } from '../../core/ui'
 import { useFetch } from '../../core/useFetch'
 import EstimateResources from './EstimateResources'
 
@@ -21,12 +21,12 @@ export function Reputation({ node }) {
 }
 
 function GpuCard({ node, mine }) {
-  const available = node.status === 'online' && node.accept_new_rentals
+  const available = node.rental_available && !mine
   return (
     <div className={`gpu-card${node.status === 'offline' ? ' is-off' : ''}`}>
       <div className="gpu-top">
         <span className="gpu-name">{node.gpu_model}</span>
-        <StatusBadge status={node.status} />
+        <NodeStatus node={node} />
       </div>
       <div className="gpu-stats">
         <div className="s"><span className="sv hi">{node.vram_gb}<small>GB</small></span><span className="sl">VRAM</span></div>
@@ -37,6 +37,9 @@ function GpuCard({ node, mine }) {
         {node.cpu_model}
         {mine && <span className="badge accent">Your node</span>}
         {node.status === 'online' && !node.accept_new_rentals && <span className="badge">Not taking rentals</span>}
+        {available && <span className="badge accent">{node.auto_accept ? 'Instant rental' : 'Host approval'}</span>}
+        {node.status === 'online' && node.accept_new_rentals && !node.rental_available &&
+          <span className="badge busy">Awaiting live GPU report</span>}
       </div>
       <div className="gpu-foot">
         <span className="gpu-host">
@@ -67,9 +70,11 @@ export default function Marketplace() {
   if (f.minVram) params.set('min_vram', f.minVram)
   if (Number(f.maxPrice) > 0) params.set('max_price', f.maxPrice)
   if (f.onlineOnly) params.set('online_only', 'true')
-  const { data: nodes, error, loading } = useFetch(`/nodes?${params}`)
+  const { data: listings, error, loading } = useFetch(`/nodes?${params}`)
   const set = (k) => (v) => setF((s) => ({ ...s, [k]: v }))
-  const available = nodes?.filter((n) => n.status === 'online' && n.accept_new_rentals).length ?? 0
+  const ready = listings?.filter(n => n.rental_available && n.host_id !== user.id)
+  const nodes = f.onlineOnly ? ready : listings
+  const available = ready?.length ?? 0
 
   return (
     <>

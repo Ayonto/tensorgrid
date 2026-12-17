@@ -95,16 +95,37 @@ class Transaction(Base):
     id = Column(Integer, primary_key=True)
     wallet_id = Column(Integer, ForeignKey("wallets.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    type = Column(String(20), nullable=False)              # topup|escrow|charge|refund|earning|payout
+    type = Column(String(20), nullable=False)              # topup|escrow|charge|refund|earning|reversal|payout
     amount = Column(Numeric(12, 2), nullable=False)        # signed
     balance_after = Column(Numeric(12, 2), nullable=False)
-    status = Column(String(20), default="settled", nullable=False)  # held|settled|verified|pending|failed
+    status = Column(String(20), default="settled", nullable=False)  # held|settled|verified|corrected
     reference = Column(String(200), nullable=True)
     rental_id = Column(Integer, nullable=True)
     gateway_ref = Column(String(100), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     wallet = relationship("Wallet", back_populates="transactions")
+
+
+class SandboxPayment(Base):
+    """One TensorGrid order bound to one shurjoPay order before browser checkout."""
+    __tablename__ = "shurjopay_payments"
+
+    tran_id = Column(String(30), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    amount = Column(Numeric(12, 2), nullable=False)
+    status = Column(String(20), nullable=False, default="pending")
+    sp_order_id = Column(String(64), unique=True, nullable=False)
+    gateway_id = Column(String(64), unique=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class BillingRequest(Base):
+    """Deduplicate retries of user-initiated holds and withdrawals in the same commit."""
+    __tablename__ = "billing_requests"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    request_id = Column(String(64), primary_key=True)
 
 
 class Node(Base):
@@ -133,6 +154,28 @@ class Node(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     host = relationship("User", back_populates="nodes", foreign_keys=[host_id])
+    booking_policy = relationship("NodeBookingPolicy", uselist=False, lazy="selectin",
+                                  cascade="all, delete-orphan")
+
+    @property
+    def auto_accept(self):
+        return self.booking_policy is None or self.booking_policy.auto_accept
+
+    @auto_accept.setter
+    def auto_accept(self, enabled):
+        if self.booking_policy is None:
+            if not enabled:
+                self.booking_policy = NodeBookingPolicy(auto_accept=False)
+        else:
+            self.booking_policy.auto_accept = enabled
+
+
+class NodeBookingPolicy(Base):
+    """A missing settings row preserves the existing automatic booking behavior."""
+    __tablename__ = "node_booking_policies"
+
+    node_id = Column(Integer, ForeignKey("nodes.id"), primary_key=True)
+    auto_accept = Column(Boolean, nullable=False)
 
 
 class Rental(Base):
@@ -153,6 +196,20 @@ class Rental(Base):
     actual_cost = Column(Numeric(12, 2), default=0)
     escrow_txn_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class RentalNotice(Base):
+    """Each participant can read their copy of a booking update independently."""
+    __tablename__ = "rental_notices"
+    __table_args__ = (UniqueConstraint("rental_id", "recipient_id", "event"),)
+
+    id = Column(Integer, primary_key=True)
+    rental_id = Column(Integer, ForeignKey("rentals.id"), nullable=False)
+    recipient_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    event = Column(String(20), nullable=False)  # requested | confirmed | declined | cancelled
+    hours = Column(Integer, nullable=False)  # preserve original terms after extensions
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    read_at = Column(DateTime, nullable=True)
 
 
 class Job(Base):

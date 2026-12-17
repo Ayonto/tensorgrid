@@ -207,7 +207,7 @@ small{font-size:12px}
 .gpu-stats .sv small{font-size:11px; font-weight:600; color:var(--faint); margin-left:1px}
 .gpu-stats .sv.hi{color:var(--accent-600)}
 .gpu-stats .sl{font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--faint)}
-.gpu-meta{font-size:12px; color:var(--muted); display:flex; align-items:center; gap:7px}
+.gpu-meta{font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; align-items:center; gap:7px}
 .gpu-foot{display:flex; align-items:flex-end; justify-content:space-between}
 .gpu-host{display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted)}
 .gpu-price{font-size:22px; font-weight:700; letter-spacing:-.03em; line-height:1}
@@ -287,6 +287,10 @@ button.chip{font:inherit; font-size:12px}
   .nav a{white-space:nowrap}
   .app-main{padding:16px}
   .span-2{grid-column:auto}
+}
+@media (max-width:520px){
+  .appbar .nav{gap:2px; justify-content:safe space-between}
+  .appbar .nav a{font-size:12px; padding:9px 6px}
 }
 
 /* wide dialogs (resource estimate, folder picker) */

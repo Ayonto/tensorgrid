@@ -24,7 +24,7 @@ def project(client, db, make_user, login, monkeypatch):
     db.add(node)
     db.flush()
     rental = Rental(node_id=node.id, renter_id=owner, hours=1, locked_rate=50, max_cost=50,
-                    status="active", ends_at=datetime.utcnow() + timedelta(hours=1))
+                    status="active", started_at=datetime.utcnow(), ends_at=datetime.utcnow() + timedelta(hours=1))
     db.add(rental)
     db.add(DriveConnection(user_id=owner, refresh_token_enc="unused"))
     db.add(Workspace(user_id=owner, name="Research", drive_folder_id="project"))
@@ -96,8 +96,9 @@ def test_claim_logs_cancellation_and_queue_order(client, project):
     assert client.get(NEXT, headers=agent).json()["job"]["id"] == second["id"]
 
 
-def test_expiry_extension_and_worker_loss(client, db, project):
+def test_expiry_extension_and_worker_loss(client, db, project, fund_existing_rental):
     owner, _, agent, rental, spec = project
+    fund_existing_rental(rental)
     running = client.post("/jobs", headers=owner, json=spec).json()["id"]
     queued = client.post("/jobs", headers=owner, json=spec).json()["id"]
     assert client.get(NEXT, headers=agent).json()["job"]["id"] == running

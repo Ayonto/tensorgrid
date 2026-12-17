@@ -8,7 +8,7 @@ const GPUS = ['RTX 4090', 'RTX 4080', 'RTX 4070 Ti', 'RTX 3090', 'RTX 3080', 'RT
   'A100 40GB', 'Tesla T4', 'GTX 1080 Ti']
 const EMPTY = {
   gpu_model: '', vram_gb: '', cpu_model: '', cpu_cores: '', system_ram_gb: '', storage: '',
-  python_versions: ['3.10', '3.11'], hourly_rate: '', temperature_limit_c: '83', accept_new_rentals: true,
+  python_versions: ['3.10', '3.11'], hourly_rate: '', temperature_limit_c: '83', accept_new_rentals: true, auto_accept: true,
 }
 
 function validate(v) {
@@ -23,7 +23,9 @@ function validate(v) {
   int('cpu_cores', 512, 'CPU cores')
   int('system_ram_gb', 4096, 'System RAM')
   const rate = Number(v.hourly_rate)
-  if (!(rate > 0) || rate > 100000) e.hourly_rate = 'Enter an hourly rate above ৳0.'
+  if (!/^\d+(\.\d{1,2})?$/.test(v.hourly_rate) || rate <= 0 || rate > 100000) {
+    e.hourly_rate = 'Enter ৳0.01 to ৳100,000 with up to two decimal places.'
+  }
   if (v.temperature_limit_c !== '' && !(Number(v.temperature_limit_c) >= 50 && Number(v.temperature_limit_c) <= 100)) {
     e.temperature_limit_c = 'Use a limit between 50 and 100 °C.'
   }
@@ -37,7 +39,7 @@ function toPayload(v) {
     vram_gb: Number(v.vram_gb), cpu_cores: Number(v.cpu_cores), system_ram_gb: Number(v.system_ram_gb),
     hourly_rate: Number(v.hourly_rate),
     temperature_limit_c: v.temperature_limit_c === '' ? null : Number(v.temperature_limit_c),
-    python_versions: v.python_versions, accept_new_rentals: v.accept_new_rentals,
+    python_versions: v.python_versions, accept_new_rentals: v.accept_new_rentals, auto_accept: v.auto_accept,
   }
 }
 
@@ -162,7 +164,7 @@ export default function NodeForm() {
           <div className="grid cols-2">
             <Field label="Hourly rate" error={errors.hourly_rate}>
               <div className={`input-group${errors.hourly_rate ? ' invalid' : ''}`}><span className="prefix">৳</span>
-                <input type="number" min="1" step="0.01" value={v.hourly_rate} onChange={set('hourly_rate')} aria-label="Hourly rate in BDT" />
+                <input type="number" min="0.01" max="100000" step="0.01" value={v.hourly_rate} onChange={set('hourly_rate')} aria-label="Hourly rate in BDT" />
               </div>
             </Field>
             <Field label="Temperature limit (°C)" error={errors.temperature_limit_c}>
@@ -175,6 +177,13 @@ export default function NodeForm() {
               <span>Accept new rentals</span>
               <Switch on={v.accept_new_rentals} onChange={set('accept_new_rentals')} label="Accept new rentals" />
             </div>
+            <div className="between" style={{ fontSize: 13, maxWidth: 320, marginTop: 12 }}>
+              <span>Auto-accept when free</span>
+              <Switch on={v.auto_accept} onChange={set('auto_accept')} label="Auto-accept when free" />
+            </div>
+            <p className="help">{!v.accept_new_rentals ? 'New rentals are paused.' : v.auto_accept
+              ? 'Researchers can start a rental immediately when this node is available.'
+              : 'Review requests in Pricing & Rentals before compute time starts.'}</p>
           </div>
         </div>
 

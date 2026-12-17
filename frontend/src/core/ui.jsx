@@ -3,12 +3,15 @@ import { initials } from './format'
 
 const STATUS = {
   online: ['ok', 'Available'],
+  unavailable: ['off', 'Unavailable'],
   busy: ['busy', 'Busy'],
   throttled: ['err', 'Throttled'],
   offline: ['off', 'Offline'],
   flagged: ['err', 'Flagged'],
   removed: ['off', 'Removed'],
   active: ['ok', 'Active'],
+  requested: ['busy', 'Requested'],
+  cancelled: ['off', 'Cancelled'],
   host_review: ['info', 'Host review'],
   suspended: ['err', 'Suspended'],
   deactivated: ['off', 'Deactivated'],
@@ -27,6 +30,10 @@ const STATUS = {
 export function StatusBadge({ status }) {
   const [cls, label] = STATUS[status] || ['', status]
   return <span className={`badge ${cls}`}><span className="dot" />{label}</span>
+}
+
+export function NodeStatus({ node }) {
+  return <StatusBadge status={node.status === 'online' && !node.rental_available ? 'unavailable' : node.status} />
 }
 
 export function Avatar({ user, size, className = 'a2' }) {

@@ -16,7 +16,7 @@ folder afterwards.
 | Tests | `backend/tests/test_f5_telemetry.py`, `agent/test_agent.py` |
 | Ports | API **8000**, web **5173** |
 
-No external API is needed for F5. SSLCommerz (F7) comes in Module 3. The only shared setting is
+No external API is needed for F5. shurjoPay (F7) comes in Module 3. The only shared setting is
 the Google sign-in client ID from Junaed (section 4).
 
 ---

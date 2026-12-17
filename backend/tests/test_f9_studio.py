@@ -99,8 +99,10 @@ def test_history_includes_only_own_files_and_all_log_pages(client, db, run):
     assert last["chunks"][-1]["stream"] == "stderr" and last["chunks"][-1]["created_at"]
 
 
-def test_studio_extension_updates_cost_limit_only_after_success(client, db, run):
+def test_studio_extension_updates_cost_limit_only_after_success(client, db, run, fund_existing_rental):
     owner, _, rental, job = run
+    fund_existing_rental(rental)
+    report(db, rental, datetime.utcnow())
     path = f"/rentals/{rental.id}/extend"
     studio = f"/jobs/{job.id}/studio"
     before = client.get(studio, headers=owner).json()["rental"]
@@ -113,4 +115,4 @@ def test_studio_extension_updates_cost_limit_only_after_success(client, db, run)
     after = client.get(studio, headers=owner).json()["rental"]
     assert after["hours"] == 3 and after["max_cost"] == 285 and after["ends_at"] > before["ends_at"]
     db.refresh(wallet)
-    assert wallet.balance == 5 and wallet.reserved == 95
+    assert wallet.balance == 5 and wallet.reserved == 190 + 95
