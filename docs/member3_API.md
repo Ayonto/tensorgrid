@@ -1,3 +1,5 @@
+> For the current integrated app, use the [administration API guide](administration.md). The examples below use legacy local development headers and ports.
+
 # Member-3 API — Junaed Ahmed (23301371)
 
 **Features:** F2 Role-Based Access Control & Accounts · F12 Administration & Platform Monitoring

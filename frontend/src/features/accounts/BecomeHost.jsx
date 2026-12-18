@@ -103,7 +103,7 @@ export default function BecomeHost() {
             <li className="row gap-sm"><span className="badge">2</span><span>An admin reviews your details.</span></li>
             <li className="row gap-sm"><span className="badge">3</span><span>Once approved, Host mode unlocks and you can register nodes.</span></li>
           </ul>
-          <div className="empty-note">You stay a Researcher until an admin approves — nothing else changes meanwhile. Your NID is only ever shown masked.</div>
+          <div className="empty-note">You stay a Researcher until an admin approves — nothing else changes meanwhile. Your NID is masked unless an administrator reveals it during review. Each reveal is logged.</div>
           <button className="btn btn-primary btn-block" disabled={saving}>{saving ? 'Submitting…' : 'Submit for review'}</button>
           <Link className="btn btn-ghost btn-block" to="/account?tab=capabilities">Cancel</Link>
         </div>

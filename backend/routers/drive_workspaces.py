@@ -320,7 +320,17 @@ def agent_files(job_id: int, db: Session = Depends(get_db), node: Node = Depends
         files, truncated = drive.Drive(conn).walk(ws.drive_folder_id)
     if truncated:
         raise HTTPException(422, "Drive could not list the entire project.")
+    from models import JobRecovery
+    recovery = db.query(JobRecovery).filter_by(replacement_id=job.id).first()
+    resume_path = None
+    if recovery:
+        output = db.get(JobOutput, recovery.checkpoint_id)
+        resume_path = job.checkpoint_dir + "/resume-" + str(output.id) + "-" + output.path.split("/")[-1]
+        if any(f["path"].casefold() == resume_path.casefold() for f in files):
+            raise HTTPException(409, "Checkpoint conflicts with a workspace file.")
+        files.append(dict(id=output.drive_file_id, path=resume_path, size=output.size_bytes, copyable=True))
     return {
+        "resume_path": resume_path,
         "workspace": ws.name, "script_path": ws.script_path, "config_path": ws.config_path,
         "files": [{"id": f["id"], "path": f["path"], "size": f["size"],
                    "signature": drive.sign(job.id, node.id, f["id"])} for f in files if f["copyable"]],

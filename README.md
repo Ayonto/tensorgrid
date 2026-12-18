@@ -9,7 +9,7 @@ TensorGrid is a GPU rental marketplace built for CSE471 project, BRAC University
 | Area | Available today | Where to start |
 | --- | --- | --- |
 | Marketplace & nodes | Filter GPUs by VRAM, price, or availability. Inspect host reliability and register or edit your own machines. | **Researcher → Marketplace** or **Host → My Nodes** |
-| Accounts & administration | Sign in with Google, manage sessions, apply to host, and review host applications. | **Account** or **Admin → Users** |
+| Accounts & administration | Manage accounts, review applications, monitor nodes and jobs, and resolve complaints. See the [administration API guide](docs/administration.md). | **Account** or **Admin → Users** |
 | Workspace isolation | Run the host-side sandbox demo and inspect blocked file access reported by a node. | **Host → Workspace Security** |
 | Wallets & billing | Add verified shurjoPay test credit, extend rentals and review charges, refunds and earnings. | **Researcher → Wallet** or **Host → Earnings** · [Sandbox setup](SHURJOPAY_SETUP.md) |
 | Fixed-price rentals | Set rates and approve requests per GPU. Reserve whole hours in escrow and see the locked rate, confirmations and time remaining. | **Host → Pricing & Rentals** or **Researcher → Marketplace → Rent this GPU** · [Booking guide](docs/member2_API.md#f11--rentals--fixed-hourly-pricing) |

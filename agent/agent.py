@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 import tempfile
 import threading
@@ -142,7 +143,7 @@ def parse_entry(entry: str | None, arguments: str | None, marked_script: str | N
     return tokens[0], tokens[1:] + shlex.split(arguments or "")
 
 
-def upload_results(api: Platform, ws: JobWorkspace, job_id: int, folders: list[str], say=log) -> int:
+def upload_results(api: Platform, ws: JobWorkspace, job_id: int, folders: list[str], say=log, *, skip=None) -> int:
     """Upload every regular file in the job's output folders. Links are never followed."""
     sent = 0
     failures = []
@@ -158,7 +159,7 @@ def upload_results(api: Platform, ws: JobWorkspace, job_id: int, folders: list[s
                 if _is_link(full) or not is_inside(full, ws.root):
                     say(f"  not uploaded (link): {rel}")
                     continue
-                if not os.path.isfile(full):
+                if rel == skip or not os.path.isfile(full):
                     continue
                 try:
                     retry(api.upload, job_id, rel, Path(full))
@@ -187,6 +188,37 @@ def _stage(api, job_id, ws, check, say):
     return manifest
 
 
+def sync_checkpoints(api, ws, jid, folder, seen, say):
+    """Save stable versions under distinct Drive paths, including overwritten filenames."""
+    base = ws.resolve(folder, "upload")
+    candidates = []
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if not _is_link(os.path.join(root, d))]
+        for name in files:
+            path = Path(root) / name
+            if _is_link(path) or not is_inside(path, ws.root) or not path.is_file():
+                continue
+            stat = path.stat()
+            version = (stat.st_mtime_ns, stat.st_size)
+            if stat.st_size and seen.get(path) != version and time.time() - stat.st_mtime >= 5:
+                candidates.append((version, path))
+    for version, path in sorted(candidates):
+        try:
+            with tempfile.TemporaryDirectory(dir=ws.base, prefix=f'job-{jid}-sync-') as tmp:
+                snapshot = Path(tmp) / "snapshot"
+                if _is_link(path) or not is_inside(path, ws.root):
+                    continue
+                shutil.copyfile(path, snapshot)
+                current = path.stat()
+                if (current.st_mtime_ns, current.st_size) != version:
+                    continue
+                remote = f"{folder}/snapshots/{version[0]}/{path.relative_to(base).as_posix()}"
+                api.upload(jid, remote, snapshot)
+                seen[path] = version
+        except (OSError, ApiError) as exc:
+            say(f"Checkpoint sync will retry: {exc}")
+
+
 def _execute(api, job, ws, control, emit, say, timeout):
     jid = job["id"]
     control.check()
@@ -198,12 +230,34 @@ def _execute(api, job, ws, control, emit, say, timeout):
     for folder in folders:
         ws.resolve(folder, "mkdir").mkdir(parents=True, exist_ok=True)
     env = {"TG_JOB_ID": jid, "TG_OUTPUT_DIR": folders[0], "TG_CHECKPOINT_DIR": folders[1]}
+    if manifest.get("resume_path"):
+        env["TG_RESUME_CHECKPOINT"] = manifest["resume_path"]
     if manifest.get("config_path"):
         env["TG_CONFIG_FILE"] = manifest["config_path"]
     try:
         python = prepare(ws, job["python_version"], job.get("dependency_file"), control.check, emit)
         emit("worker", f"Running {script}\n")
-        result = ws.run_python(script, args, timeout, python, env, check=control.check, emit=emit)
+        done = threading.Event()
+        seen = {}
+        if manifest.get("resume_path"):
+            restored = ws.resolve(manifest["resume_path"], "upload")
+            stat = restored.stat()
+            seen[restored] = (stat.st_mtime_ns, stat.st_size)
+
+        def monitor():
+            while not done.wait(15):
+                try:
+                    sync_checkpoints(api, ws, jid, folders[1], seen, say)
+                except (OSError, PathViolation) as exc:
+                    say(f"Checkpoint scan will retry: {exc}")
+
+        watcher = threading.Thread(target=monitor, daemon=True)
+        watcher.start()
+        try:
+            result = ws.run_python(script, args, timeout, python, env, check=control.check, emit=emit)
+        finally:
+            done.set()
+            watcher.join()
         code = result.returncode
         status = "completed" if code == 0 else "failed"
         message = None if code == 0 else f"Python exited with code {code}."
@@ -217,7 +271,7 @@ def _execute(api, job, ws, control, emit, say, timeout):
         # The process has exited and its writers are closed. Keep the assignment
         # open while synchronizing even when it ended because of cancellation.
         try:
-            count = upload_results(api, ws, jid, folders, say)
+            count = upload_results(api, ws, jid, folders, say, skip=manifest.get("resume_path"))
             say(f"  saved {count} result file(s) to Google Drive")
         except (OSError, ApiError, PathViolation) as exc:
             raise JobError(f"Drive synchronization failed: {exc}") from exc

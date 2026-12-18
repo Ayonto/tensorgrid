@@ -116,3 +116,12 @@ def expire_jobs(db: Session, now: datetime):
         else:
             run.active_node_id = None
     db.commit()
+
+
+def interrupt_rental(db, rental_id, cutoff):
+    jobs = (db.query(Job).filter(Job.rental_id == rental_id, Job.status.in_(("queued", "running")))
+            .with_for_update().all())
+    for job in jobs:
+        run = db.query(JobRun).filter_by(job_id=job.id).with_for_update().first()
+        finish(job, run, "interrupted", max(cutoff, job.started_at or job.created_at),
+               "Host reports stopped. Billing ended at the last valid report.")

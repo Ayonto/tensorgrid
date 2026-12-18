@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../../core/api'
 import { useAuth } from '../../core/auth'
 import { timeAgo } from '../../core/format'
@@ -8,6 +8,8 @@ import { useFetch } from '../../core/useFetch'
 
 // ───────────────────────── Host requests ─────────────────────────
 function HostRequests({ onChange }) {
+  const [query, setQuery] = useState('')
+  const [identity, setIdentity] = useState(null)
   const [status, setStatus] = useState('pending')
   const { data, error, loading, reload } = useFetch(`/admin/host-requests?status=${status}`)
   const [rejecting, setRejecting] = useState(null)
@@ -36,8 +38,10 @@ function HostRequests({ onChange }) {
   return (
     <>
       <div className="filterbar" style={{ marginBottom: 14 }}>
+        <label className="search"><input placeholder="Applicant, user ID or phone" value={query}
+          onChange={e => setQuery(e.target.value)} /></label>
         {['pending', 'approved', 'rejected', 'all'].map((s) => (
-          <button key={s} className={`chip sm${status === s ? ' on' : ''}`} onClick={() => setStatus(s)}>
+          <button key={s} className={`chip sm${status === s ? ' on' : ''}`} onClick={() => { setIdentity(null); setStatus(s) }}>
             {s[0].toUpperCase() + s.slice(1)}
           </button>
         ))}
@@ -47,14 +51,23 @@ function HostRequests({ onChange }) {
       {loading && !data && <Loading />}
       {data && data.length === 0 && <div className="card"><Empty title={`No ${status === 'all' ? '' : status} host requests`} /></div>}
       <div className="grid cols-2">
-        {data?.map((r) => (
+        {data?.filter(r => [r.legal_name, r.phone, r.user_id].join(' ').toLowerCase()
+          .includes(query.trim().toLowerCase())).map((r) => (
           <div key={r.id} className="card stack">
             <div className="between">
               <div><b>{r.legal_name}</b><div className="help" style={{ margin: 0 }}>User #{r.user_id} · submitted {timeAgo(r.submitted_at)}</div></div>
               <StatusBadge status={r.status} />
             </div>
             <div className="grid cols-2" style={{ gap: 10 }}>
-              <div className="spec"><span className="k">National ID</span><span className="mono">{r.national_id_masked}</span></div>
+              <div className="spec"><span className="k">National ID</span><span className="mono">{identity?.id === r.id && r.status === 'pending' ? identity.value : r.national_id_masked}</span>
+                {r.status === 'pending' && <button className="btn-link" disabled={busy} onClick={async () => {
+                  if (identity?.id === r.id) return setIdentity(null)
+                  setBusy(true)
+                  try {
+                    const result = await api('/admin/host-requests/' + r.id + '/identity', { method: 'POST' })
+                    setIdentity({ id: r.id, value: result.national_id })
+                  } catch (e) { setErr(e.message) } finally { setBusy(false) }
+                }}>{identity?.id === r.id ? 'Hide' : 'Reveal ID (logged)'}</button>}</div>
               <div className="spec"><span className="k">Phone</span><span>{r.phone || '—'}</span></div>
               <div className="spec span-2"><span className="k">Home address</span><span>{r.home_address || '—'}</span></div>
               <div className="spec span-2"><span className="k">Payout</span><span>{r.payout_method} · <span className="mono">{r.payout_account}</span></span></div>
@@ -89,7 +102,6 @@ function HostRequests({ onChange }) {
 
 // ───────────────────────── Users ─────────────────────────
 function Users({ version }) {
-  const { user: me } = useAuth()
   const [q, setQ] = useState('')
   const [query, setQuery] = useState('')
   const [cap, setCap] = useState('')
@@ -101,6 +113,74 @@ function Users({ version }) {
   if (query) params.set('q', query)
   if (cap) params.set('capability', cap)
   const { data, error, loading, reload } = useFetch(`/admin/users?${params}&v=${version}`)
+  const { actionsFor, feedback } = useUserActions(reload)
+
+  return (
+    <>
+      <div className="filterbar" style={{ marginBottom: 14 }}>
+        <label className="search">⌕<input placeholder="Name or email…" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+        {[['', 'All'], ['researchers', 'Researchers'], ['hosts', 'Hosts'], ['pending', 'Host review'], ['admins', 'Admins'], ['suspended', 'Suspended'], ['deactivated', 'Deactivated']].map(([v, l]) => (
+          <button key={v} className={`chip sm${cap === v ? ' on' : ''}`} onClick={() => setCap(v)}>{l}</button>
+        ))}
+      </div>
+      {feedback}
+      <Alert>{error}</Alert>
+      <div className="panel">
+        {loading && !data && <Loading />}
+        {data && data.length === 0 && <Empty title="No users match" />}
+        {data?.length > 0 && (
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>User</th><th>Capabilities</th><th>State</th><th /></tr></thead>
+              <tbody>
+                {data.map((u) => (
+                  <tr key={u.id}>
+                    <td>
+                      <div className="row gap-sm" style={{ alignItems: 'center' }}>
+                        <Avatar user={u} className="avatar-sm a2" />
+                        <div><Link className="btn-link" to={'/admin/users/' + u.id}>{u.full_name}</Link><div className="help" style={{ margin: 0 }}>{u.email}</div></div>
+                      </div>
+                    </td>
+                    <td><span className="row gap-sm wrap">
+                      <span className="badge accent">Researcher</span>
+                      {u.is_host && <span className="badge info">Host</span>}
+                      {u.is_admin && <span className="badge ok">Admin</span>}
+                    </span></td>
+                    <td><StatusBadge status={u.status} /></td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{actionsFor(u)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+    </>
+  )
+}
+
+export default function AdminAccess() {
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab') === 'users' ? 'users' : 'requests'
+  const [version, setVersion] = useState(0)          // refresh the user list after an approval
+  return (
+    <>
+      <div className="page-head"><div><h1>Users</h1>
+        <p>Review host verification requests and manage capabilities and account state. Only administrators can do this.</p></div></div>
+      <div className="tabs" style={{ marginBottom: 20 }} role="tablist">
+        <button role="tab" aria-selected={tab === 'requests'} className={tab === 'requests' ? 'active' : ''}
+          onClick={() => setParams({ tab: 'requests' })}>Host requests</button>
+        <button role="tab" aria-selected={tab === 'users'} className={tab === 'users' ? 'active' : ''}
+          onClick={() => setParams({ tab: 'users' })}>Users</button>
+      </div>
+      {tab === 'requests' ? <HostRequests onChange={() => setVersion((v) => v + 1)} /> : <Users version={version} />}
+    </>
+  )
+}
+
+export function useUserActions(reload) {
+  const { user: me } = useAuth()
   const [confirm, setConfirm] = useState(null)       // { title, text, label, danger, run }
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState(null)
@@ -143,69 +223,13 @@ function Users({ version }) {
     ))
   }
 
-  return (
-    <>
-      <div className="filterbar" style={{ marginBottom: 14 }}>
-        <label className="search">⌕<input placeholder="Name or email…" value={q} onChange={(e) => setQ(e.target.value)} /></label>
-        {[['', 'All'], ['researchers', 'Researchers'], ['hosts', 'Hosts'], ['pending', 'Host review'], ['admins', 'Admins'], ['suspended', 'Suspended']].map(([v, l]) => (
-          <button key={v} className={`chip sm${cap === v ? ' on' : ''}`} onClick={() => setCap(v)}>{l}</button>
-        ))}
-      </div>
-      <Alert kind="ok" onClose={() => setMsg(null)}>{msg}</Alert>
-      <Alert onClose={() => setErr(null)}>{err || error}</Alert>
-      <div className="panel">
-        {loading && !data && <Loading />}
-        {data && data.length === 0 && <Empty title="No users match" />}
-        {data?.length > 0 && (
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>User</th><th>Capabilities</th><th>State</th><th /></tr></thead>
-              <tbody>
-                {data.map((u) => (
-                  <tr key={u.id}>
-                    <td>
-                      <div className="row gap-sm" style={{ alignItems: 'center' }}>
-                        <Avatar user={u} className="avatar-sm a2" />
-                        <div><b>{u.full_name}</b><div className="help" style={{ margin: 0 }}>{u.email}</div></div>
-                      </div>
-                    </td>
-                    <td><span className="row gap-sm wrap">
-                      <span className="badge accent">Researcher</span>
-                      {u.is_host && <span className="badge info">Host</span>}
-                      {u.is_admin && <span className="badge ok">Admin</span>}
-                    </span></td>
-                    <td><StatusBadge status={u.status} /></td>
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{actionsFor(u)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+  const feedback = <>
+    <Alert kind="ok" onClose={() => setMsg(null)}>{msg}</Alert>
+    <Alert onClose={() => setErr(null)}>{err}</Alert>
       {confirm && (
         <Confirm title={confirm.title} confirmLabel={confirm.label} danger={confirm.danger} busy={busy}
           onConfirm={run} onCancel={() => setConfirm(null)}><p>{confirm.text}</p></Confirm>
       )}
-    </>
-  )
-}
-
-export default function AdminAccess() {
-  const [params, setParams] = useSearchParams()
-  const tab = params.get('tab') === 'users' ? 'users' : 'requests'
-  const [version, setVersion] = useState(0)          // refresh the user list after an approval
-  return (
-    <>
-      <div className="page-head"><div><h1>Users</h1>
-        <p>Review host verification requests and manage capabilities and account state. Only administrators can do this.</p></div></div>
-      <div className="tabs" style={{ marginBottom: 20 }} role="tablist">
-        <button role="tab" aria-selected={tab === 'requests'} className={tab === 'requests' ? 'active' : ''}
-          onClick={() => setParams({ tab: 'requests' })}>Host requests</button>
-        <button role="tab" aria-selected={tab === 'users'} className={tab === 'users' ? 'active' : ''}
-          onClick={() => setParams({ tab: 'users' })}>Users</button>
-      </div>
-      {tab === 'requests' ? <HostRequests onChange={() => setVersion((v) => v + 1)} /> : <Users version={version} />}
-    </>
-  )
+  </>
+  return { actionsFor, feedback }
 }

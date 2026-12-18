@@ -20,6 +20,9 @@ Base.metadata.create_all(bind=engine)
 app = FastAPI(
     title="TensorGrid API",
     version="1.0.0",
+    description=("Sign in via /auth/google and enter the session token in Authorize. "
+                 "All /admin routes require an active administrator. Workers use X-Agent-Key. "
+                 "Timestamps are UTC and wallet amounts are in BDT."),
     lifespan=node_health.lifespan,
 )
 

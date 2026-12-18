@@ -63,6 +63,49 @@ function RunSpec({ job }) {
   )
 }
 
+function Recovery({ id }) {
+  const [info, setInfo] = useState(null)
+  const [error, setError] = useState(null)
+  const [pending, setPending] = useState(false)
+  const navigate = useNavigate()
+  useEffect(() => {
+    let active = true
+    api('/jobs/' + id + '/recovery')
+      .then(result => { if (active) setInfo(result) })
+      .catch(e => { if (active) setError(e.message) })
+    return () => { active = false }
+  }, [id])
+  async function resume(rental) {
+    setPending(true)
+    try {
+      const params = new URLSearchParams({ rental_id: rental, checkpoint_id: info.checkpoint_id })
+      const child = await api('/jobs/' + id + '/resume?' + params, { method: 'POST' })
+      navigate('/jobs/' + child.id)
+    } catch (e) {
+      setError(e.message)
+      setPending(false)
+    }
+  }
+  return <section className="panel">
+    <h3>Session recovery</h3>
+    {error && <Alert>{error}</Alert>}
+    {!info && !error && <p>Checking Google Drive for checkpoints...</p>}
+    {info?.replacement_id && <Link to={'/jobs/' + info.replacement_id}>
+      Replacement job #{info.replacement_id} ({info.status})
+    </Link>}
+    {info?.checkpoint === null && <p>No saved checkpoint is available in Google Drive.</p>}
+    {info?.checkpoint && <>
+      <p>Latest saved checkpoint <code>{info.checkpoint}</code></p>
+      <p>Recovery depends on a valid checkpoint and a training script that loads
+        <code> TG_RESUME_CHECKPOINT</code>. Otherwise training may start over.
+        Your selected rental continues billing at its current rate.</p>
+      {info.rentals.map(r => <button key={r.id} className="btn btn-primary" disabled={pending}
+        onClick={() => resume(r.id)}>Resume on {r.gpu_model} (rental #{r.id})</button>)}
+      {!info.rentals.length && <Link to="/marketplace">Rent another compatible node to resume</Link>}
+    </>}
+  </section>
+}
+
 function Job({ id }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState(null)
@@ -140,6 +183,7 @@ function Job({ id }) {
       <div className="studio-command"><span className="badge accent">Run</span>
         <code>{job.entry_command} {job.arguments}</code><small>Python {job.python_version}</small>
       </div>
+      {job.status === 'interrupted' && <Recovery key={id} id={id} />}
       {draft ? <RunSpec job={job} /> : <>
         <RentalSummary data={data} now={now} remaining={remaining} live={live} />
         <div className="jobs-grid">

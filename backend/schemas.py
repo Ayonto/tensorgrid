@@ -348,11 +348,11 @@ class RejectRequest(BaseModel):
 
 
 class ComplaintCreate(BaseModel):
-    subject: str
-    body: str | None = None
-    type: str = "other"                # billing | host | specs | drive | other
-    about_user_id: int | None = None
-    about_node_id: int | None = None
+    subject: str = Field(min_length=1, max_length=200, pattern=r"\S")
+    body: str | None = Field(default=None, max_length=10000)
+    type: Literal["billing", "host", "specs", "drive", "other"] = "other"
+    about_user_id: int | None = Field(default=None, gt=0)
+    about_node_id: int | None = Field(default=None, gt=0)
 
 
 class ComplaintOut(BaseModel):

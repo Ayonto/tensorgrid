@@ -369,3 +369,24 @@ class JobOutput(Base):
     drive_file_id = Column(String(128), nullable=False)
     drive_link = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class JobRecovery(Base):
+    """The replacement job's lifecycle is the durable recovery outcome."""
+    __tablename__ = "job_recoveries"
+
+    source_id = Column(Integer, ForeignKey("jobs.id"), primary_key=True)
+    checkpoint_id = Column(Integer, ForeignKey("job_outputs.id"), nullable=False)
+    replacement_id = Column(Integer, ForeignKey("jobs.id"), unique=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class AdminEvent(Base):
+    __tablename__ = "admin_events"
+
+    id = Column(Integer, primary_key=True)
+    admin_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    action = Column(String(120), nullable=False)
+    resource = Column(String(30), nullable=False)
+    target_id = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

@@ -320,3 +320,25 @@ def test_upload_failure_is_not_success(tmp_path):
     p = Refused({"train.py": b"open('outputs/model', 'w').write('trained')"})
     assert run(p, tmp_path)[0] == "failed"
     assert "synchronization failed" in p.message
+
+
+def test_live_checkpoint_versions(tmp_path):
+    import time
+    from agent import sync_checkpoints
+
+    uploads = {}
+
+    class Drive:
+        def upload(self, jid, remote, snapshot):
+            uploads[remote] = snapshot.read_bytes()
+
+    with JobWorkspace(tmp_path, 7) as ws:
+        path = ws.write_file("checkpoints/state.pt", b"first")
+        seen = {}
+        for age, data in [(30, b"first"), (30, b"first"), (10, b"later")]:
+            path.write_bytes(data)
+            stamp = int(time.time()) - age
+            os.utime(path, (stamp, stamp))
+            sync_checkpoints(Drive(), ws, 7, "checkpoints", seen, print)
+        assert list(uploads.values()) == [b"first", b"later"]
+    assert not ws.root.exists()
