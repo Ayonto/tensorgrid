@@ -31,3 +31,10 @@ AGENT_MISSED_REPORTS: int = int(os.getenv("AGENT_MISSED_REPORTS", "3"))
 # Same OAuth client as sign-in; the secret is needed to exchange Drive authorization
 # codes for refresh tokens. Server-side only.
 GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+
+# F7. Public developer credentials from shurjoPay's sandbox integration guide.
+# The gateway host is fixed in shurjopay.py. Never use production credentials.
+SHURJOPAY_USERNAME = os.getenv("SHURJOPAY_USERNAME", "sp_sandbox").strip()
+SHURJOPAY_PASSWORD = os.getenv("SHURJOPAY_PASSWORD", "pyyk97hu&6u6").strip()
+SHURJOPAY_PREFIX = os.getenv("SHURJOPAY_PREFIX", "NOK").strip()
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173").strip().rstrip("/")

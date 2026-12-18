@@ -2,6 +2,7 @@
 from typing import Literal
 import re
 from datetime import datetime
+from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
@@ -24,9 +25,10 @@ class NodeCreate(BaseModel):
     system_ram_gb: int = Field(gt=0, le=4096)
     storage: str | None = Field(default=None, max_length=100)
     python_versions: list[str] = Field(min_length=1, max_length=10)
-    hourly_rate: float = Field(gt=0, le=100000, description="BDT per hour")
+    hourly_rate: Decimal = Field(gt=0, le=100000, decimal_places=2, description="BDT per hour")
     temperature_limit_c: int | None = Field(default=None, ge=50, le=100)
     accept_new_rentals: bool = True
+    auto_accept: bool = True
 
     _py = field_validator("python_versions")(_python_versions)
 
@@ -39,9 +41,10 @@ class NodeUpdate(BaseModel):
     system_ram_gb: int | None = Field(default=None, gt=0, le=4096)
     storage: str | None = Field(default=None, max_length=100)
     python_versions: list[str] | None = Field(default=None, min_length=1, max_length=10)
-    hourly_rate: float | None = Field(default=None, gt=0, le=100000)
+    hourly_rate: Decimal | None = Field(default=None, gt=0, le=100000, decimal_places=2)
     temperature_limit_c: int | None = Field(default=None, ge=50, le=100)
     accept_new_rentals: bool | None = None
+    auto_accept: bool | None = None
 
     _py = field_validator("python_versions")(_python_versions)
 
@@ -60,6 +63,8 @@ class NodePublic(BaseModel):
     hourly_rate: float
     temperature_limit_c: int | None = None
     accept_new_rentals: bool
+    auto_accept: bool
+    rental_available: bool
     status: str
     cuda_version: str | None = None
     driver_version: str | None = None
@@ -129,14 +134,20 @@ class WalletOut(BaseModel):
     currency: str
     spent_this_month: float = 0
     host_earnings: float = 0
+    available_earnings: float = 0
+    sandbox_configured: bool
 
 
 class AddFunds(BaseModel):
-    amount: float = Field(gt=0, description="BDT to top up")
+    amount: Decimal = Field(ge=10, le=500000, decimal_places=2, description="Sandbox BDT")
 
 
-class Withdraw(BaseModel):
-    amount: float = Field(gt=0, description="BDT to withdraw from balance")
+class BillingAction(BaseModel):
+    request_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+class Withdraw(BillingAction):
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
 
 
 class TransactionOut(BaseModel):
@@ -152,24 +163,47 @@ class TransactionOut(BaseModel):
 
 
 # ───────────────────────── F11 · Rentals ─────────────────────────
-class RentalCreate(BaseModel):
+class RentalCreate(BillingAction):
     node_id: int
-    hours: int = Field(ge=1, description="Whole hours only")
-    start_mode: str = "now"  # now | scheduled
+    hours: int = Field(ge=1, le=35_000_000, strict=True, description="Whole hours only")
+    start_mode: Literal["now", "scheduled"] = "now"
+    expected_rate: Decimal | None = Field(default=None, gt=0, decimal_places=2)
+    expected_auto_accept: bool | None = None
 
 
-class ExtendRental(BaseModel):
-    hours: int = Field(ge=1)
+class ExtendRental(BillingAction):
+    hours: int = Field(ge=1, le=35_000_000, strict=True)
+    expected_hours: int | None = Field(default=None, ge=1)
 
 
 class CompleteRental(BaseModel):
-    used_minutes: int | None = Field(default=None, ge=0,
-                                      description="Actual minutes used; defaults to full rental")
+    # Usage is measured by the server. Reject old clients that try to set it.
+    model_config = ConfigDict(extra="forbid")
+
+
+class RefundCharge(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    reason: str = Field(min_length=1, max_length=120)
 
 
 class PricingUpdate(BaseModel):
-    hourly_rate: float | None = Field(default=None, gt=0)
+    hourly_rate: Decimal | None = Field(default=None, gt=0, le=100000, decimal_places=2)
     accept_new_rentals: bool | None = None
+    auto_accept: bool | None = None
+
+
+class RentalNoticeOut(BaseModel):
+    id: int
+    rental_id: int
+    node_id: int
+    gpu_model: str
+    for_host: bool
+    event: str
+    hours: int
+    locked_rate: float
+    amount: float
+    created_at: datetime
+    read: bool
 
 
 class RentalOut(BaseModel):
@@ -178,6 +212,8 @@ class RentalOut(BaseModel):
     node_gpu_model: str | None = None
     host_name: str | None = None
     renter_id: int
+    renter_name: str | None = None
+    estimated_cost: float | None = None
     hours: int
     locked_rate: float
     max_cost: float

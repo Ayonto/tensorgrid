@@ -16,6 +16,20 @@ from database import Base, SessionLocal, engine  # noqa: E402
 from models import User, Wallet  # noqa: E402
 
 
+@pytest.fixture
+def fund_existing_rental(db):
+    """Job fixtures create rentals directly. Give extension tests a real initial hold."""
+    from billing import reserve_escrow
+
+    def fund(rental):
+        wallet = db.query(Wallet).filter_by(user_id=rental.renter_id).one()
+        wallet.balance += rental.max_cost
+        rental.escrow_txn_id = reserve_escrow(db, wallet, rental.max_cost,
+                                             reference="Initial hold", rental_id=rental.id).id
+        db.commit()
+    return fund
+
+
 @pytest.fixture(autouse=True)
 def fresh_db():
     Base.metadata.drop_all(engine)

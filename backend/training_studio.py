@@ -1,9 +1,9 @@
 """F9 · Read-only job studio. Rental settlement belongs to F7/F11, uploads to F6."""
 from datetime import datetime
-from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
+from billing import compute_cost, last_valid
 from models import JobOutput, NodeTelemetry, Rental
 from node_health import offline_after
 from routers.telemetry import _sample
@@ -11,21 +11,16 @@ from routers.telemetry import _sample
 
 def _billing(db, rental, until):
     """Use F11's settled value, or estimate full rental minutes confirmed by F5."""
-    if rental.status in ("completed", "cancelled"):
+    if rental.status in ("completed", "cancelled", "interrupted"):
         return {"settled": True, "amount": rental.actual_cost, "minutes": rental.used_minutes}
     if not rental.started_at or rental.status != "active":
         return None
     # A missed heartbeat must not cause an ever-increasing cost in the studio.
-    last = (db.query(NodeTelemetry.reported_at)
-            .filter(NodeTelemetry.node_id == rental.node_id, NodeTelemetry.simulated.is_(False),
-                    NodeTelemetry.reported_at.between(rental.started_at, until))
-            .order_by(NodeTelemetry.reported_at.desc()).first())
+    last = last_valid(db, rental, until)
     if not last:
         return None
-    minutes = min(rental.hours * 60, int((last.reported_at - rental.started_at).total_seconds() // 60))
-    amount = (rental.locked_rate * minutes / 60).quantize(Decimal("0.01"))
-    return {"settled": False, "amount": min(amount, rental.max_cost), "minutes": minutes,
-            "through": last.reported_at}
+    minutes, amount = compute_cost(rental, last)
+    return {"settled": False, "amount": amount, "minutes": minutes, "through": last}
 
 
 def snapshot(db: Session, job: dict) -> dict:

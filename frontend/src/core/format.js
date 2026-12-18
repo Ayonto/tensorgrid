@@ -20,7 +20,12 @@ export function timeAgo(s) {
 
 export const monthYear = (s) => toDate(s)?.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }) ?? '—'
 export const dateTime = (s) => toDate(s)?.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) ?? '—'
-export const bdt = (n) => `৳${Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+export function bdt(n) {
+  const amount = Number(n || 0)
+  return '৳' + amount.toLocaleString('en-US', {
+    minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2,
+  })
+}
 
 export function initials(name = '') {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?'

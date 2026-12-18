@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { api } from '../../core/api'
 import { bdt } from '../../core/format'
-import { Alert, Confirm, CopyButton, Empty, Loading, StatusBadge } from '../../core/ui'
+import { Alert, Confirm, CopyButton, Empty, Loading, NodeStatus } from '../../core/ui'
 import { useFetch } from '../../core/useFetch'
 
 function AgentKey({ value }) {
@@ -55,7 +55,7 @@ export default function MyNodes() {
       <div className="grid cols-4" style={{ marginBottom: 18 }}>
         <div className="kpi"><div className="label">Listed nodes</div><div className="val">{list.length}</div></div>
         <div className="kpi"><div className="label">Available now</div>
-          <div className="val">{list.filter((n) => n.status === 'online').length}</div></div>
+          <div className="val">{list.filter(n => n.rental_available).length}</div></div>
         <div className="kpi"><div className="label">Busy (rented)</div>
           <div className="val">{list.filter((n) => n.status === 'busy').length}</div></div>
         <div className="kpi"><div className="label">Reliability</div>
@@ -77,9 +77,11 @@ export default function MyNodes() {
                   <tr key={n.id}>
                     <td className="t-main"><Link to={`/marketplace/${n.id}`}>{n.gpu_model}</Link></td>
                     <td className="muted">{n.cpu_model} · {n.vram_gb}GB</td>
-                    <td className="num">{bdt(n.hourly_rate)}/hr</td>
+                    <td><Link className="btn-link num" to={'/host/rentals?node=' + n.id}>{bdt(n.hourly_rate)}/hr</Link>
+                      <div className="help">{n.auto_accept ? 'Auto-accept' : 'Manual approval'}</div>
+                    </td>
                     <td>
-                      <StatusBadge status={n.status} />
+                      <NodeStatus node={n} />
                       {!n.accept_new_rentals && <div className="help" style={{ margin: '4px 0 0' }}>Not taking rentals</div>}
                     </td>
                     <td><AgentKey value={n.agent_api_key} /></td>

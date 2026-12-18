@@ -11,10 +11,11 @@ TensorGrid is a GPU rental marketplace built for CSE471 project, BRAC University
 | Marketplace & nodes | Filter GPUs by VRAM, price, or availability. Inspect host reliability and register or edit your own machines. | **Researcher → Marketplace** or **Host → My Nodes** |
 | Accounts & administration | Sign in with Google, manage sessions, apply to host, and review host applications. | **Account** or **Admin → Users** |
 | Workspace isolation | Run the host-side sandbox demo and inspect blocked file access reported by a node. | **Host → Workspace Security** |
-| Wallets & rentals | Fund a sandbox wallet, reserve a GPU at a locked hourly rate, and settle the rental. | API routes under `/wallet` and `/rentals` |
+| Wallets & billing | Add verified shurjoPay test credit, extend rentals and review charges, refunds and earnings. | **Researcher → Wallet** or **Host → Earnings** · [Sandbox setup](SHURJOPAY_SETUP.md) |
+| Fixed-price rentals | Set rates and approve requests per GPU. Reserve whole hours in escrow and see the locked rate, confirmations and time remaining. | **Host → Pricing & Rentals** or **Researcher → Marketplace → Rent this GPU** · [Booking guide](docs/member2_API.md#f11--rentals--fixed-hourly-pricing) |
 | Jobs | Create a run specification for an active rental and track its status from draft or queue through completion. | API routes under `/jobs` |
 
-For a worked example that connects these features, the [rental-to-job integration test](backend/tests/test_rental_jobs.py) registers a host’s GPU, funds a researcher’s wallet, rents the GPU, and launches a job.
+The [booking tests](backend/tests/test_f11_rentals.py) cover per-node settings, confirmations, locked rates and refunds. The [rental-to-job integration test](backend/tests/test_rental_jobs.py) checks job launch after both automatic and manual approval. See the [payment checks](backend/tests/test_f7_payments.py) and [billing checks](backend/tests/test_f7_billing.py) for callback validation, disconnections and concurrent settlement.
 
 ## Run locally
 

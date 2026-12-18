@@ -6,34 +6,37 @@ later price change never affects a running session. F1 only discovers a node;
 F8 only consumes an active rental.
 """
 from datetime import datetime, timedelta
-from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from database import get_db
-from deps import get_current_user, require_host
-from models import Node, Rental, User
+from deps import get_current_user, require_admin, require_host
+from models import Node, NodeBookingPolicy, Rental, RentalNotice, User
 from billing import (
-    credit_earning,
-    get_or_create_wallet,
-    record_txn,
-    release_escrow,
-    reserve_escrow,
+    MAX_MONEY, claim_request, get_or_create_wallet, lock_node, lock_rental, refund_charge, require_available,
+    compute_cost, last_valid, reserve_escrow, settle, settle_if_due, verify_hold,
 )
-from schemas import CompleteRental, ExtendRental, PricingUpdate, RentalCreate, RentalOut
+from schemas import CompleteRental, ExtendRental, PricingUpdate, RefundCharge, RentalCreate, RentalNoticeOut, RentalOut
 
 router = APIRouter(prefix="/rentals", tags=["F11 · Rentals & Pricing"])
 
 
-def _serialize(rental: Rental, db: Session) -> dict:
+def _serialize(rental: Rental, db: Session, *, for_host=False) -> dict:
     node = db.get(Node, rental.node_id)
+    estimate = None
+    if for_host and rental.status == "active":
+        now = datetime.utcnow()
+        through = last_valid(db, rental, min(now, rental.ends_at or now))
+        _, estimate = compute_cost(rental, through)
     return {
         "id": rental.id,
         "node_id": rental.node_id,
         "node_gpu_model": node.gpu_model if node else None,
         "host_name": node.host.full_name if node and node.host else None,
         "renter_id": rental.renter_id,
+        "renter_name": db.get(User, rental.renter_id).full_name if for_host else None,
+        "estimated_cost": estimate,
         "hours": rental.hours,
         "locked_rate": float(rental.locked_rate),
         "max_cost": float(rental.max_cost),
@@ -47,18 +50,74 @@ def _serialize(rental: Rental, db: Session) -> dict:
     }
 
 
+def _notify(db, rental, node, event):
+    # The booking, hold and both receipts must commit or roll back together.
+    for recipient in (rental.renter_id, node.host_id):
+        db.add(RentalNotice(rental_id=rental.id, recipient_id=recipient, event=event, hours=rental.hours))
+
+
+def _activate(db, rental, node):
+    rental.status = "active"
+    rental.started_at = datetime.utcnow()
+    rental.ends_at = rental.started_at + timedelta(hours=rental.hours)
+    node.status = "busy"
+    node.sessions_count = (node.sessions_count or 0) + 1
+    _notify(db, rental, node, "confirmed")
+
+
+@router.get("/notices", response_model=list[RentalNoticeOut], summary="My recent booking updates")
+def notices(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    # Once a request has a decision, only show the outcome. Keep confirmations
+    # after completion so a participant who was offline can still see them.
+    rows = (db.query(RentalNotice, Rental.locked_rate, Node.id, Node.gpu_model, Node.host_id)
+            .select_from(RentalNotice)
+            .join(Rental, Rental.id == RentalNotice.rental_id)
+            .join(Node, Node.id == Rental.node_id)
+            .filter(RentalNotice.recipient_id == user.id,
+                    (RentalNotice.event != "requested") | (Rental.status == "requested"))
+            .order_by(RentalNotice.read_at.isnot(None), RentalNotice.created_at.desc(), RentalNotice.id.desc())
+            .limit(20).all())
+    return [
+        {"id": notice.id, "rental_id": notice.rental_id, "node_id": node_id, "gpu_model": gpu,
+         "for_host": host_id == user.id, "event": notice.event, "hours": notice.hours,
+         "locked_rate": rate, "amount": rate * notice.hours,
+         "created_at": notice.created_at, "read": notice.read_at is not None}
+        for notice, rate, node_id, gpu, host_id in rows
+    ]
+
+
+@router.post("/notices/{notice_id}/read", summary="Acknowledge my copy of a booking update")
+def read_notice(notice_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    notice = db.query(RentalNotice).filter_by(id=notice_id, recipient_id=user.id).first()
+    if notice is None:
+        raise HTTPException(404, "Booking update not found.")
+    if notice.read_at is None:
+        notice.read_at = datetime.utcnow()
+        db.commit()
+    return {"read": True}
+
+
 # ─────────────────── Researcher: rent & manage ───────────────────
 @router.post("", response_model=RentalOut, status_code=201, summary="Rent a GPU (reserve escrow)")
 def rent_gpu(payload: RentalCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    node = db.get(Node, payload.node_id)
-    if node is None:
-        raise HTTPException(status_code=404, detail="Node not found.")
-    if not node.accept_new_rentals:
-        raise HTTPException(status_code=409, detail="This node is not accepting new rentals.")
-
-    wallet = get_or_create_wallet(db, user.id)
+    node = lock_node(db, payload.node_id)
+    if not user.is_researcher or node.host_id == user.id:
+        raise HTTPException(403, "Only a researcher renting another host's node can book compute.")
+    require_available(db, node, datetime.utcnow())
+    if payload.expected_rate is not None and payload.expected_rate != node.hourly_rate:
+        raise HTTPException(409, "The price changed. Refresh the listing to review the new rate.")
+    policy = db.get(NodeBookingPolicy, node.id, with_for_update=True, populate_existing=True)
+    automatic = policy is None or policy.auto_accept
+    if payload.expected_auto_accept is not None and payload.expected_auto_accept != automatic:
+        raise HTTPException(409, "The host changed how requests are approved. Review the booking again.")
+    claim_request(db, user.id, payload.request_id)
+    wallet = get_or_create_wallet(db, user.id, lock=True)
     locked_rate = node.hourly_rate
-    max_cost = Decimal(locked_rate) * payload.hours
+    max_cost = locked_rate * payload.hours
+    if max_cost > MAX_MONEY:
+        raise HTTPException(422, "Rental cost exceeds the supported wallet limit.")
+    if db.query(Rental.id).filter_by(node_id=node.id, renter_id=user.id, status="requested").with_for_update().first():
+        raise HTTPException(409, "You already have a pending request for this node.")
 
     rental = Rental(
         node_id=node.id,
@@ -66,23 +125,21 @@ def rent_gpu(payload: RentalCreate, db: Session = Depends(get_db), user: User = 
         hours=payload.hours,
         locked_rate=locked_rate,
         max_cost=max_cost,
-        start_mode=payload.start_mode,
+        start_mode=payload.start_mode if automatic else "scheduled",
         status="requested",
     )
     db.add(rental)
     db.flush()  # get rental.id for the escrow reference
 
-    escrow = reserve_escrow(db, wallet, float(max_cost),
+    escrow = reserve_escrow(db, wallet, max_cost,
                             reference=f"Rental #{rental.id} · {node.gpu_model}", rental_id=rental.id)
     rental.escrow_txn_id = escrow.id
 
     # Auto-accept when the node is free and the researcher wants it now.
-    if node.status != "busy" and payload.start_mode == "now":
-        rental.status = "active"
-        rental.started_at = datetime.utcnow()
-        rental.ends_at = rental.started_at + timedelta(hours=payload.hours)
-        node.status = "busy"
-        node.sessions_count = (node.sessions_count or 0) + 1
+    if rental.start_mode == "now":
+        _activate(db, rental, node)
+    else:
+        _notify(db, rental, node, "requested")
 
     db.commit()
     db.refresh(rental)
@@ -96,7 +153,7 @@ def my_rentals(db: Session = Depends(get_db), user: User = Depends(get_current_u
     query = db.query(Rental).filter(Rental.renter_id == user.id)
     if status_filter:
         query = query.filter(Rental.status == status_filter)
-    rentals = query.order_by(Rental.created_at.desc()).all()
+    rentals = query.order_by(Rental.created_at.desc(), Rental.id.desc()).all()
     return [_serialize(r, db) for r in rentals]
 
 
@@ -108,7 +165,7 @@ def host_requests(db: Session = Depends(get_db), host: User = Depends(require_ho
         .filter(Node.host_id == host.id, Rental.status == "requested")
         .order_by(Rental.created_at.asc()).all()
     )
-    return [_serialize(r, db) for r in rentals]
+    return [_serialize(r, db, for_host=True) for r in rentals]
 
 
 @router.get("/host/active", response_model=list[RentalOut], summary="Active sessions on my nodes (host)")
@@ -118,26 +175,29 @@ def host_active(db: Session = Depends(get_db), host: User = Depends(require_host
         .filter(Node.host_id == host.id, Rental.status == "active")
         .order_by(Rental.started_at.desc()).all()
     )
-    return [_serialize(r, db) for r in rentals]
+    return [_serialize(r, db, for_host=True) for r in rentals]
 
 
 @router.put("/host/nodes/{node_id}/pricing", summary="Set a node's rate (host) — future rentals only")
 def update_pricing(node_id: int, payload: PricingUpdate, db: Session = Depends(get_db),
                    host: User = Depends(require_host)):
-    node = db.get(Node, node_id)
-    if node is None:
-        raise HTTPException(status_code=404, detail="Node not found.")
+    node = lock_node(db, node_id)
+    if node.status == "removed":
+        raise HTTPException(404, "Node not found.")
     if node.host_id != host.id:
         raise HTTPException(status_code=403, detail="You can only price your own nodes.")
     if payload.hourly_rate is not None:
-        node.hourly_rate = Decimal(str(payload.hourly_rate))
+        node.hourly_rate = payload.hourly_rate
     if payload.accept_new_rentals is not None:
         node.accept_new_rentals = payload.accept_new_rentals
+    if payload.auto_accept is not None:
+        node.auto_accept = payload.auto_accept
     db.commit()
     return {
         "node_id": node.id,
         "hourly_rate": float(node.hourly_rate),
         "accept_new_rentals": node.accept_new_rentals,
+        "auto_accept": node.auto_accept,
         "note": "New rate applies to future rentals only; active sessions keep their locked rate.",
     }
 
@@ -152,129 +212,95 @@ def get_rental(rental_id: int, db: Session = Depends(get_db), user: User = Depen
     is_owner_host = node and node.host_id == user.id
     if rental.renter_id != user.id and not is_owner_host and not user.is_admin:
         raise HTTPException(status_code=403, detail="Not your rental.")
-    return _serialize(rental, db)
+    return _serialize(rental, db, for_host=bool(is_owner_host))
 
 
 @router.post("/{rental_id}/cancel", response_model=RentalOut, summary="Cancel a rental (researcher)")
 def cancel_rental(rental_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    rental = db.get(Rental, rental_id)
-    if rental is None or rental.renter_id != user.id:
-        raise HTTPException(status_code=404, detail="Rental not found.")
-    if rental.status not in ("requested", "active"):
-        raise HTTPException(status_code=409, detail=f"Cannot cancel a '{rental.status}' rental.")
-    wallet = get_or_create_wallet(db, user.id)
-    release_escrow(db, wallet, float(rental.max_cost),
-                   reference=f"Cancel rental #{rental.id}", rental_id=rental.id)
-    node = db.get(Node, rental.node_id)
-    if node and node.status == "busy":
-        node.status = "online"
-    rental.status = "cancelled"
+    rental, node = lock_rental(db, rental_id)
+    if rental.renter_id != user.id:
+        raise HTTPException(404, "Rental not found.")
+    was_requested = rental.status == "requested"
+    settle(db, rental, node, "cancelled", datetime.utcnow())
+    if was_requested:
+        _notify(db, rental, node, "cancelled")
     db.commit()
-    db.refresh(rental)
     return _serialize(rental, db)
+
+
+def _host_request(db, rental_id, host):
+    rental, node = lock_rental(db, rental_id)
+    if node.host_id != host.id:
+        raise HTTPException(403, "Not your node's rental.")
+    if rental.status != "requested":
+        raise HTTPException(409, "This request is no longer pending.")
+    return rental, node
 
 
 @router.post("/{rental_id}/approve", response_model=RentalOut, summary="Accept a request (host)")
 def approve_rental(rental_id: int, db: Session = Depends(get_db), host: User = Depends(require_host)):
-    rental = db.get(Rental, rental_id)
-    if rental is None:
-        raise HTTPException(status_code=404, detail="Rental not found.")
-    node = db.get(Node, rental.node_id)
-    if not node or node.host_id != host.id:
-        raise HTTPException(status_code=403, detail="Not your node's rental.")
-    if rental.status != "requested":
-        raise HTTPException(status_code=409, detail=f"Rental is '{rental.status}', not requested.")
-    rental.status = "active"
-    rental.started_at = datetime.utcnow()
-    rental.ends_at = rental.started_at + timedelta(hours=rental.hours)
-    node.status = "busy"
-    node.sessions_count = (node.sessions_count or 0) + 1
+    rental, node = _host_request(db, rental_id, host)
+    require_available(db, node, datetime.utcnow())
+    verify_hold(db, rental, get_or_create_wallet(db, rental.renter_id, lock=True))
+    _activate(db, rental, node)
     db.commit()
-    db.refresh(rental)
-    return _serialize(rental, db)
+    return _serialize(rental, db, for_host=True)
 
 
 @router.post("/{rental_id}/decline", response_model=RentalOut, summary="Decline a request (host)")
 def decline_rental(rental_id: int, db: Session = Depends(get_db), host: User = Depends(require_host)):
-    rental = db.get(Rental, rental_id)
-    if rental is None:
-        raise HTTPException(status_code=404, detail="Rental not found.")
-    node = db.get(Node, rental.node_id)
-    if not node or node.host_id != host.id:
-        raise HTTPException(status_code=403, detail="Not your node's rental.")
-    if rental.status != "requested":
-        raise HTTPException(status_code=409, detail=f"Rental is '{rental.status}', not requested.")
-    renter_wallet = get_or_create_wallet(db, rental.renter_id)
-    release_escrow(db, renter_wallet, float(rental.max_cost),
-                   reference=f"Declined rental #{rental.id}", rental_id=rental.id)
-    rental.status = "cancelled"
+    rental, node = _host_request(db, rental_id, host)
+    settle(db, rental, node, "cancelled", datetime.utcnow())
+    _notify(db, rental, node, "declined")
     db.commit()
-    db.refresh(rental)
-    return _serialize(rental, db)
+    return _serialize(rental, db, for_host=True)
 
 
 @router.post("/{rental_id}/extend", response_model=RentalOut, summary="Extend an active rental (researcher)")
 def extend_rental(rental_id: int, payload: ExtendRental, db: Session = Depends(get_db),
                   user: User = Depends(get_current_user)):
-    rental = db.get(Rental, rental_id, with_for_update=True)
-    if rental is None or rental.renter_id != user.id:
-        raise HTTPException(status_code=404, detail="Rental not found.")
-    if rental.status != "active" or not rental.ends_at or rental.ends_at <= datetime.utcnow():
-        raise HTTPException(status_code=409, detail="Only an active, unexpired rental can be extended.")
-    extra = Decimal(rental.locked_rate) * payload.hours
-    wallet = get_or_create_wallet(db, user.id)
-    reserve_escrow(db, wallet, float(extra),
-                   reference=f"Extend rental #{rental.id} +{payload.hours}h", rental_id=rental.id)
+    rental, node = lock_rental(db, rental_id)
+    if rental.renter_id != user.id:
+        raise HTTPException(404, "Rental not found.")
+    now = datetime.utcnow()
+    settle_if_due(db, rental, node, now)
+    if rental.status != "active" or not rental.ends_at or rental.ends_at <= now:
+        db.commit()
+        raise HTTPException(409, "Only an active, unexpired rental can be extended.")
+    if payload.expected_hours is not None and payload.expected_hours != rental.hours:
+        raise HTTPException(409, "Rental length has already changed. Review the new end time.")
+    extra = rental.locked_rate * payload.hours
+    if rental.hours + payload.hours > 35_000_000 or rental.max_cost + extra > MAX_MONEY:
+        raise HTTPException(422, "Extension exceeds the supported rental limit.")
+    claim_request(db, user.id, payload.request_id)
+    wallet = get_or_create_wallet(db, user.id, lock=True)
+    verify_hold(db, rental, wallet)
+    reserve_escrow(db, wallet, extra, reference=f"Extend rental #{rental.id} +{payload.hours}h",
+                   rental_id=rental.id)
     rental.hours += payload.hours
-    rental.max_cost = Decimal(rental.max_cost) + extra
+    rental.max_cost += extra
     rental.ends_at += timedelta(hours=payload.hours)
     db.commit()
-    db.refresh(rental)
     return _serialize(rental, db)
 
 
-@router.post("/{rental_id}/complete", response_model=RentalOut,
-             summary="Finish a rental — charge actual use, refund the rest, pay the host")
-def complete_rental(rental_id: int, payload: CompleteRental, db: Session = Depends(get_db),
+@router.post("/{rental_id}/complete", response_model=RentalOut, summary="Finish and bill confirmed rental time")
+def complete_rental(rental_id: int, payload: CompleteRental | None = None, db: Session = Depends(get_db),
                     user: User = Depends(get_current_user)):
-    rental = db.get(Rental, rental_id)
-    if rental is None:
-        raise HTTPException(status_code=404, detail="Rental not found.")
-    node = db.get(Node, rental.node_id)
-    is_owner_host = node and node.host_id == user.id
-    if rental.renter_id != user.id and not is_owner_host and not user.is_admin:
-        raise HTTPException(status_code=403, detail="Not your rental.")
+    rental, node = lock_rental(db, rental_id)
+    if rental.renter_id != user.id and node.host_id != user.id and not user.is_admin:
+        raise HTTPException(403, "Not your rental.")
     if rental.status != "active":
-        raise HTTPException(status_code=409, detail="Only an active rental can be completed.")
-
-    used_minutes = payload.used_minutes if payload.used_minutes is not None else rental.hours * 60
-    used_minutes = min(used_minutes, rental.hours * 60)
-    actual = (Decimal(rental.locked_rate) * used_minutes / Decimal(60)).quantize(Decimal("0.01"))
-    if actual > Decimal(rental.max_cost):
-        actual = Decimal(rental.max_cost)
-    unused = Decimal(rental.max_cost) - actual
-
-    renter_wallet = get_or_create_wallet(db, rental.renter_id)
-    if unused > 0:
-        release_escrow(db, renter_wallet, float(unused),
-                       reference=f"Unused time · rental #{rental.id}", rental_id=rental.id)
-    # Consume the used portion out of escrow (money already left balance at reserve time).
-    renter_wallet.reserved -= actual
-    if renter_wallet.reserved < 0:
-        renter_wallet.reserved = Decimal("0")
-    record_txn(db, renter_wallet, type="charge", amount=-float(actual), status="settled",
-               reference=f"Compute · rental #{rental.id}", rental_id=rental.id)
-
-    if node:
-        host_wallet = get_or_create_wallet(db, node.host_id)
-        credit_earning(db, host_wallet, float(actual),
-                       reference=f"Payout · {node.gpu_model} · rental #{rental.id}", rental_id=rental.id)
-        if node.status == "busy":
-            node.status = "online"
-
-    rental.status = "completed"
-    rental.used_minutes = used_minutes
-    rental.actual_cost = actual
+        raise HTTPException(409, "Only an active rental can be completed.")
+    settle(db, rental, node, "completed", datetime.utcnow())
     db.commit()
-    db.refresh(rental)
+    return _serialize(rental, db)
+
+
+@router.post("/{rental_id}/refund", response_model=RentalOut, summary="Reverse an incorrect compute charge (admin)")
+def refund_rental(rental_id: int, payload: RefundCharge, db: Session = Depends(get_db),
+                  admin: User = Depends(require_admin)):
+    rental, node = lock_rental(db, rental_id)
+    refund_charge(db, rental, node, admin.id, payload.reason)
+    db.commit()
     return _serialize(rental, db)

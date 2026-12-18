@@ -89,7 +89,10 @@ function Job({ id }) {
     setNotice(null)
     try {
       if (kind === 'extend') {
-        const updated = await api('/rentals/' + rental.id + '/extend', { method: 'POST', body: { hours: Number(hours) } })
+        const updated = await api('/rentals/' + rental.id + '/extend', {
+          method: 'POST', body: { hours: Number(hours), expected_hours: rental.hours, request_id: crypto.randomUUID() },
+        })
+        window.dispatchEvent(new Event('tg:escrow'))
         setNotice('Rental extended until ' + dateTime(updated.ends_at) + '.')
       } else if (kind === 'delete') {
         await api('/jobs/' + id, { method: 'DELETE' })
@@ -131,8 +134,8 @@ function Job({ id }) {
       <Alert onClose={() => setProblem(null)}>{problem}</Alert>
       <Alert kind="ok" onClose={() => setNotice(null)}>{notice}</Alert>
       <Alert kind="info">{job.stop_requested && 'Waiting for the worker to stop and sync available files.'}</Alert>
-      <Alert kind="warn">{live && !job.stop_requested && remaining != null && remaining <= 300 &&
-        (remaining ? 'Five minutes or less remaining. Extend the rental to keep training.' : 'Rental ended. Waiting for final job status and any available results.')}</Alert>
+      <Alert kind="warn">{live && !job.stop_requested && remaining === 0 &&
+        'Rental ended. Waiting for final job status and any available results.'}</Alert>
       <Alert kind={job.status === 'failed' ? 'err' : 'info'}>{job.message}</Alert>
       <div className="studio-command"><span className="badge accent">Run</span>
         <code>{job.entry_command} {job.arguments}</code><small>Python {job.python_version}</small>
