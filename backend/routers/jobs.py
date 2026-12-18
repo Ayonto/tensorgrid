@@ -16,7 +16,7 @@ import training_studio
 from database import get_db
 from deps import get_current_user
 from job_execution import time_left, validate_spec, worker_problem
-from models import Job, JobLog, JobRun, Node, Rental, User, Workspace
+from models import JobOutput, JobRecovery, Job, JobLog, JobRun, Node, Rental, User, Workspace
 from routers.drive_workspaces import _drive_errors, _require_connection
 from schemas import JobCreate, JobOut
 
@@ -210,3 +210,65 @@ def delete_job(job_id: int, db: Session = Depends(get_db), user: User = Depends(
         raise HTTPException(409, "Only draft or queued jobs can be deleted.")
     db.commit()
     return {"deleted": True, "id": job_id}
+
+
+def _checkpoint(db, user, job):
+    if job.status != "interrupted":
+        raise HTTPException(409, "Only interrupted jobs can be recovered.")
+    outputs = (db.query(JobOutput).filter_by(job_id=job.id, kind="checkpoint")
+               .filter(JobOutput.size_bytes > 0)
+               .order_by(JobOutput.created_at.desc(), JobOutput.id.desc()).all())
+    if not outputs:
+        return None
+    conn = _require_connection(db, user)
+    with _drive_errors(db, conn):
+        client = drive.Drive(conn)
+        for output in outputs:
+            try:
+                meta = client.get(output.drive_file_id, "id,trashed,size")
+            except drive.DriveError as exc:
+                if exc.status == 404:
+                    continue
+                raise
+            if not meta.get("trashed") and int(meta.get("size") or 0) == output.size_bytes:
+                return output
+
+
+@router.get("/{job_id}/recovery")
+def recovery(job_id: int, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    job = _owned(db, user, job_id)
+    record = db.get(JobRecovery, job.id)
+    if record:
+        child = _owned(db, user, record.replacement_id)
+        return {"replacement_id": child.id, "status": child.status}
+    output = _checkpoint(db, user, job)
+    if not output:
+        return {"checkpoint": None}
+    original = db.get(Rental, job.rental_id)
+    options = [r for r in job_rentals(db, user)["rentals"]
+               if r["node_id"] != original.node_id and not r["problem"]
+               and job.python_version in r["python_versions"]]
+    return {"checkpoint": output.path, "checkpoint_id": output.id, "rentals": options}
+
+
+@router.post("/{job_id}/resume", response_model=JobOut, status_code=201)
+def resume(job_id: int, rental_id: int, checkpoint_id: int, db: Session = Depends(get_db),
+           user: User = Depends(require_researcher)):
+    source = _owned(db, user, job_id)
+    output = _checkpoint(db, user, source)
+    if not output or output.id != checkpoint_id:
+        raise HTTPException(409, "Checkpoint changed or unavailable. Refresh recovery options.")
+    fields = {k: getattr(source, k) for k in JobCreate.model_fields if k not in ("rental_id", "as_draft")}
+    spec = JobCreate(rental_id=rental_id, **fields)
+    _validate(db, user, spec)
+    if db.get(Rental, rental_id).node_id == db.get(Rental, source.rental_id).node_id:
+        raise HTTPException(409, "Choose a different node.")
+    _owned(db, user, job_id, lock=True)
+    if db.query(JobRecovery).filter_by(source_id=job_id).with_for_update().first():
+        raise HTTPException(409, "A replacement job already exists.")
+    child = Job(**spec.model_dump(exclude={"as_draft"}), user_id=user.id, status="queued")
+    db.add(child)
+    db.flush()
+    db.add(JobRecovery(source_id=job_id, checkpoint_id=output.id, replacement_id=child.id))
+    db.commit()
+    return get_job(child.id, db, user)

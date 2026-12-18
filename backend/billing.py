@@ -194,7 +194,15 @@ def settle(db, rental, node, reason, now):
     if active:
         if node.status == "busy":
             node.status = "online"
+        if reason in ("completed", "interrupted"):
+            node.sessions_count = (node.sessions_count or 0) + 1
         if reason == "interrupted":
+            from job_execution import interrupt_rental, latest_report
+            report = latest_report(db, node.id)
+            # At ordinary expiry a reachable worker can still finish its final upload.
+            if (not rental.ends_at or now < rental.ends_at or not report or report.simulated
+                    or now - report.reported_at > report_timeout() or node.status == "offline"):
+                interrupt_rental(db, rental.id, through or rental.started_at or now)
             node.interrupted_count = (node.interrupted_count or 0) + 1
     rental.status = reason
     rental.used_minutes = minutes

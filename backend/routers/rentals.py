@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from models import AdminEvent
 from database import get_db
 from deps import get_current_user, require_admin, require_host
 from models import Node, NodeBookingPolicy, Rental, RentalNotice, User
@@ -61,7 +62,6 @@ def _activate(db, rental, node):
     rental.started_at = datetime.utcnow()
     rental.ends_at = rental.started_at + timedelta(hours=rental.hours)
     node.status = "busy"
-    node.sessions_count = (node.sessions_count or 0) + 1
     _notify(db, rental, node, "confirmed")
 
 
@@ -293,6 +293,8 @@ def complete_rental(rental_id: int, payload: CompleteRental | None = None, db: S
     if rental.status != "active":
         raise HTTPException(409, "Only an active rental can be completed.")
     settle(db, rental, node, "completed", datetime.utcnow())
+    if user.id not in (rental.renter_id, node.host_id):
+        db.add(AdminEvent(admin_id=user.id, action="complete", resource="rental", target_id=rental_id))
     db.commit()
     return _serialize(rental, db)
 
@@ -302,5 +304,6 @@ def refund_rental(rental_id: int, payload: RefundCharge, db: Session = Depends(g
                   admin: User = Depends(require_admin)):
     rental, node = lock_rental(db, rental_id)
     refund_charge(db, rental, node, admin.id, payload.reason)
+    db.add(AdminEvent(admin_id=admin.id, action="refund", resource="rental", target_id=rental_id))
     db.commit()
     return _serialize(rental, db)

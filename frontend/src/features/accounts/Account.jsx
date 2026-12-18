@@ -6,7 +6,9 @@ import { bdt, dateTime, monthYear, timeAgo } from '../../core/format'
 import { Alert, Avatar, Confirm, Loading, StatusBadge, Switch } from '../../core/ui'
 import { useFetch } from '../../core/useFetch'
 
-const TABS = [['profile', 'Profile'], ['security', 'Security'], ['capabilities', 'Capabilities']]
+import { Reports } from './Monitoring'
+
+const TABS = [['profile', 'Profile'], ['security', 'Security'], ['capabilities', 'Capabilities'], ['reports', 'Complaints']]
 const GOOGLE_DOT = { width: 22, height: 22, borderRadius: '50%', flex: 'none',
   background: 'conic-gradient(#ea4335 0 25%,#fbbc05 25% 50%,#34a853 50% 75%,#4285f4 75%)' }
 
@@ -286,6 +288,7 @@ export default function Account() {
       </div>
       <Alert>{error}</Alert>
       {loading && !me && <Loading />}
+      {me && tab === 'reports' && <Reports />}
       {me && tab === 'profile' && <Profile me={me} onSaved={onSaved} />}
       {me && tab === 'security' && <Security me={me} />}
       {me && tab === 'capabilities' && <Capabilities me={me} />}

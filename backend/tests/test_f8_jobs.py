@@ -141,3 +141,51 @@ def test_concurrent_claims_allow_one_run_per_node(client, db, project):
     assert [job["id"] for job in claims if job] == [first["id"]]
     assert db.query(Job).filter_by(status="queued").count() == 1
     assert db.query(JobRun).filter(JobRun.active_node_id.isnot(None)).count() == 1
+
+
+def test_recover_after_report_gap(client, db, project, fund_existing_rental, monkeypatch):
+    from billing import report_timeout
+    from models import JobOutput
+    from node_health import mark_offline
+
+    owner, other, agent, rental, spec = project
+    fund_existing_rental(rental)
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    assert client.get(NEXT, headers=agent).json()["job"]["id"] == jid
+    db.add(JobOutput(job_id=jid, kind="checkpoint", path="run/checkpoints/model.pt",
+                     drive_file_id="saved", size_bytes=42))
+    db.commit()
+    mark_offline(db, datetime.utcnow() + report_timeout() + timedelta(seconds=2))
+    db.expire_all()
+    assert db.get(Job, jid).status == rental.status == "interrupted"
+    assert rental.actual_cost == 0
+    assert db.query(Wallet).filter_by(user_id=rental.renter_id).one().reserved == 0
+    node = db.get(Node, rental.node_id)
+    assert node.sessions_count == node.interrupted_count == 1
+    path = f"/jobs/{jid}/recovery"
+    assert client.get(path, headers=other).status_code == 404
+    monkeypatch.setattr(drive.Drive, "get", lambda *args: {"trashed": True})
+    assert client.get(path, headers=owner).json()["checkpoint"] is None
+    monkeypatch.setattr(drive.Drive, "get", lambda *args: {"size": "42"})
+    backup = Node(host_id=node.host_id, gpu_model="GPU", vram_gb=4, cpu_model="CPU", cpu_cores=4,
+                  system_ram_gb=8, python_versions=["3.11"], hourly_rate=50, agent_api_key="backup")
+    db.add(backup)
+    db.flush()
+    target = Rental(node_id=backup.id, renter_id=rental.renter_id, hours=1, locked_rate=50, max_cost=50,
+                    status="active", started_at=datetime.utcnow(), ends_at=datetime.utcnow() + timedelta(hours=1))
+    db.add(target)
+    db.commit()
+    worker = {"X-Agent-Key": "backup"}
+    client.post("/agent/heartbeat", headers=worker, json=REPORT)
+    options = client.get(path, headers=owner).json()
+    assert options["rentals"][0]["id"] == target.id
+    url = f"/jobs/{jid}/resume?rental_id={target.id}&checkpoint_id={options['checkpoint_id']}"
+    child = client.post(url, headers=owner).json()["id"]
+    assert client.post(url, headers=owner).status_code == 409
+    assert client.get(path, headers=owner).json()["replacement_id"] == child
+    assert client.get(NEXT, headers=worker).json()["job"]["id"] == child
+    monkeypatch.setattr(drive.Drive, "walk", lambda *args: ([], False))
+    monkeypatch.setattr(drive, "sign", lambda *args: "signed")
+    manifest = client.get(f"/agent/jobs/{child}/files", headers=worker).json()
+    assert manifest["files"][0]["id"] == "saved"
+    assert manifest["files"][0]["path"] == manifest["resume_path"]

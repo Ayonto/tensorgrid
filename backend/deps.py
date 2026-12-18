@@ -8,6 +8,7 @@ import hashlib
 from datetime import datetime, timedelta
 
 from fastapi import Depends, Header, HTTPException, Request
+from fastapi.security import HTTPBearer
 from sqlalchemy.orm import Session
 
 from config import DEV_LOGIN
@@ -31,13 +32,13 @@ def check_account_state(user: User) -> None:
 
 def get_current_session(
     request: Request,
-    authorization: str | None = Header(default=None),
+    credentials=Depends(HTTPBearer(auto_error=False)),
     db: Session = Depends(get_db),
 ) -> UserSession | None:
     """The caller's session row (None when authenticated by the dev header)."""
-    if not authorization or not authorization.lower().startswith("bearer "):
+    if credentials is None:
         return None
-    token = authorization.split(" ", 1)[1].strip()
+    token = credentials.credentials.strip()
     sess = db.query(UserSession).filter(UserSession.token_hash == hash_token(token)).first()
     now = datetime.utcnow()
     if sess is None or sess.revoked_at is not None or sess.expires_at < now:

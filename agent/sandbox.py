@@ -76,17 +76,30 @@ def textual_reason(path: str) -> str | None:
 
 
 def _is_link(p: str) -> bool:
-    return os.path.islink(p) or (hasattr(os.path, "isjunction") and os.path.isjunction(p))
+    if os.name == "nt":
+        # Python 3.10/3.11 have no os.path.isjunction.
+        try:
+            return bool(os.lstat(p).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        except FileNotFoundError:
+            return False
+    return os.path.islink(p)
+
+
+def _remove_link(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        os.rmdir(path)  # Windows directory junction
 
 
 def _remove_tree(path: str) -> None:
     """Delete a folder WITHOUT following links out of it (a link is removed, not its target)."""
+    if _is_link(path):
+        _remove_link(path)
+        return
     for entry in os.scandir(path):
         if _is_link(entry.path):
-            try:
-                os.unlink(entry.path)
-            except OSError:
-                os.rmdir(entry.path)            # Windows directory link / junction
+            _remove_link(entry.path)
         elif entry.is_dir(follow_symlinks=False):
             _remove_tree(entry.path)
         else:
@@ -207,7 +220,9 @@ def cleanup_stale(base_dir: str | os.PathLike) -> list[str]:
     if base.is_dir():
         for entry in base.iterdir():
             if entry.name.startswith("job-"):
-                if entry.is_dir() and not _is_link(str(entry)):
+                if _is_link(str(entry)):
+                    _remove_link(entry)
+                elif entry.is_dir():
                     _remove_tree(str(entry))
                 else:
                     entry.unlink()
