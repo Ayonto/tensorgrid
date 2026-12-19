@@ -4,7 +4,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from billing import compute_cost, last_valid
-from models import JobOutput, NodeTelemetry, Rental
+from models import JobOutput, NodeTelemetry, Rental, Transaction
 from node_health import offline_after
 from routers.telemetry import _sample
 
@@ -44,6 +44,9 @@ def snapshot(db: Session, job: dict) -> dict:
         "max_cost": rental.max_cost, "status": rental.status, "ends_at": rental.ends_at,
         "billing": _billing(db, rental, until),
     }
+    if rental.status == "interrupted":
+        data["rental"]["refund"] = db.query(Transaction.amount).filter_by(
+            user_id=job["user_id"], rental_id=rental.id, type="refund", status="settled").scalar()
     # A node can have other renters. Never show their samples, host keys or idle time.
     if job["started_at"]:
         start = max(job["started_at"], rental.started_at or job["started_at"])

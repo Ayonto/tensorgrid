@@ -36,6 +36,7 @@ export default function MyJobs() {
         <div className="actions jobs-actions">
           <label className="search"><input type="search" aria-label="Search jobs" placeholder="Search jobs…"
             value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+          <Link className="btn btn-outline" to="/jobs/queue">Job queue</Link>
           <Link className="btn btn-primary" to="/jobs/new">+ New job</Link>
         </div>
       </div>
@@ -54,7 +55,7 @@ export default function MyJobs() {
           ? <Empty title="No matching jobs">Try another name or status.</Empty>
           : <Empty title="No jobs yet">Choose an active GPU rental and a Drive workspace to start training.</Empty>)}
         {visible.length > 0 && (
-          <table className="table jobs-table">
+          <table className="table stack-table jobs-table">
             <thead><tr><th>Job</th><th>Node</th><th>Status</th><th>Duration</th><th>Finished</th><th /></tr></thead>
             <tbody>{visible.map((job) => {
               const seconds = job.status === 'running' && job.started_at
@@ -62,12 +63,12 @@ export default function MyJobs() {
               return (
                 <tr key={job.id}>
                   <td className="t-main"><Link to={`/jobs/${job.id}`}>{job.name}</Link></td>
-                  <td className="muted">{job.node_gpu_model || '—'}</td>
-                  <td>{job.stop_requested ? <span className="badge busy">Stopping</span> : <StatusBadge status={job.status} />}</td>
-                  <td className="num">{job.started_at ? duration(seconds) : '—'}</td>
-                  <td className="muted">{dateTime(job.finished_at)}</td>
-                  <td><Link className="btn btn-outline btn-sm" to={`/jobs/${job.id}`}>
-                    {job.status === 'draft' ? 'Review' : ['queued', 'running'].includes(job.status) ? 'Open studio' : 'Results'}
+                  <td className="muted" data-label="Node">{job.node_gpu_model || '—'}</td>
+                  <td data-label="Status">{job.stop_requested ? <span className="badge busy">Stopping</span> : <StatusBadge status={job.status} />}</td>
+                  <td className="num" data-label="Duration">{job.started_at ? duration(seconds) : '—'}</td>
+                  <td className="muted" data-label="Finished">{dateTime(job.finished_at)}</td>
+                  <td><Link className="btn btn-outline btn-sm" to={job.status === 'queued' ? '/jobs/queue?rental_id=' + job.rental_id : `/jobs/${job.id}`}>
+                    {job.status === 'draft' ? 'Review' : job.status === 'queued' ? 'View queue' : job.status === 'running' ? 'Open studio' : 'Results'}
                   </Link></td>
                 </tr>
               )

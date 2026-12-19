@@ -73,7 +73,8 @@ class SimulatedGpu:
 class Sampler:
     """Builds one heartbeat report (the body of POST /agent/heartbeat)."""
 
-    def __init__(self, simulate: bool = False, seed: int | None = None):
+    def __init__(self, simulate: bool = False, seed: int | None = None, work_dir=None):
+        self.work_dir = work_dir
         self.simulate = simulate
         self.fake = SimulatedGpu(seed=seed)
         self.rng = random.Random(seed)
@@ -98,7 +99,12 @@ class Sampler:
         if gpu_simulated:
             gpu = self.fake.read()
         cpu, ram_used, ram_total, host_simulated = self._host()
+        hardware = {}
+        if not (gpu_simulated or host_simulated):
+            from hardware import inventory
+            hardware = inventory(self.work_dir)
         return {
+            **hardware,
             "gpu_util_pct": gpu["gpu_util_pct"], "vram_used_gb": gpu["vram_used_gb"],
             "vram_total_gb": max(gpu["vram_total_gb"], 0.01), "gpu_temp_c": gpu["gpu_temp_c"],
             "cpu_util_pct": cpu, "ram_used_gb": ram_used, "ram_total_gb": ram_total,

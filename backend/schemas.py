@@ -65,6 +65,7 @@ class NodePublic(BaseModel):
     accept_new_rentals: bool
     auto_accept: bool
     rental_available: bool
+    verification_status: Literal["pending", "verified", "mismatch"]
     status: str
     cuda_version: str | None = None
     driver_version: str | None = None
@@ -81,6 +82,27 @@ class NodeOwner(NodePublic):
 
 
 # ───────────────────────── F8 · Jobs ─────────────────────────
+class QueueSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    paused: bool | None = None
+    pause_on_failure: bool | None = None
+    min_remaining_minutes: int | None = Field(default=None, ge=0, le=1440)
+
+    @model_validator(mode="after")
+    def nonempty_changes(self):
+        if not self.model_fields_set or any(getattr(self, name) is None for name in self.model_fields_set):
+            raise ValueError("Provide a queue setting and its new value.")
+        return self
+
+
+class QueueOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_order: list[int]
+    job_ids: list[int]
+
+
 class JobCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, from_attributes=True)
 
@@ -199,6 +221,7 @@ class RentalNoticeOut(BaseModel):
     gpu_model: str
     for_host: bool
     event: str
+    unstarted_count: int = 0
     hours: int
     locked_rate: float
     amount: float
@@ -378,8 +401,23 @@ class HeartbeatIn(BaseModel):
     ram_total_gb: float = Field(gt=0, le=8192)
     simulated: bool = Field(description="true when no supported GPU was found and GPU values are simulated")
     gpu_name: str | None = Field(default=None, max_length=100)
+    # Older agents may continue sending telemetry, but cannot verify a listing.
+    cpu_model: str | None = Field(default=None, max_length=200)
+    cpu_cores: int | None = Field(default=None, ge=1, le=4096, strict=True)
+    storage_gb: float | None = Field(default=None, gt=0, le=1_000_000_000, allow_inf_nan=False)
+    python_versions: list[str] | None = Field(default=None, max_length=64)
+
     cuda_version: str | None = Field(default=None, max_length=20)
     driver_version: str | None = Field(default=None, max_length=40)
+
+    _inventory_versions = field_validator("python_versions")(_python_versions)
+
+    @model_validator(mode="after")
+    def flag_simulation(self):
+        # Keep telemetry, billing and verification consistent if the label and flag disagree.
+        if (self.gpu_name or "").strip().casefold().startswith("simulated"):
+            self.simulated = True
+        return self
 
 
 class JobFinishIn(BaseModel):

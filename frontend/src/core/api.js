@@ -30,7 +30,7 @@ function errorMessage(data, status) {
   return `Request failed (${status}).`
 }
 
-export async function api(path, { method = 'GET', body } = {}) {
+export async function api(path, { method = 'GET', body, download = false } = {}) {
   const headers = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   const token = tokenStore.get()
@@ -41,6 +41,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   } catch {
     throw new ApiError(0, errorMessage(null, 0))
   }
+  if (download && res.ok) return res.blob()
   const data = await res.json().catch(() => null)
   if (!res.ok) {
     // the dev proxy answers 500/502/504 without a JSON body when the backend is down

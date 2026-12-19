@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from models import AdminEvent
 from database import get_db
 from deps import get_current_user, require_admin, require_host
-from models import Node, NodeBookingPolicy, Rental, RentalNotice, User
+from models import Node, NodeBookingPolicy, Rental, RentalNotice, RentalQueue, User
 from billing import (
     MAX_MONEY, claim_request, get_or_create_wallet, lock_node, lock_rental, refund_charge, require_available,
     compute_cost, last_valid, reserve_escrow, settle, settle_if_due, verify_hold,
@@ -69,9 +69,11 @@ def _activate(db, rental, node):
 def notices(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     # Once a request has a decision, only show the outcome. Keep confirmations
     # after completion so a participant who was offline can still see them.
-    rows = (db.query(RentalNotice, Rental.locked_rate, Node.id, Node.gpu_model, Node.host_id)
+    rows = (db.query(RentalNotice, Rental.locked_rate, Node.id, Node.gpu_model, Node.host_id,
+                     RentalQueue.unstarted_count)
             .select_from(RentalNotice)
             .join(Rental, Rental.id == RentalNotice.rental_id)
+            .outerjoin(RentalQueue, RentalQueue.rental_id == Rental.id)
             .join(Node, Node.id == Rental.node_id)
             .filter(RentalNotice.recipient_id == user.id,
                     (RentalNotice.event != "requested") | (Rental.status == "requested"))
@@ -80,9 +82,10 @@ def notices(db: Session = Depends(get_db), user: User = Depends(get_current_user
     return [
         {"id": notice.id, "rental_id": notice.rental_id, "node_id": node_id, "gpu_model": gpu,
          "for_host": host_id == user.id, "event": notice.event, "hours": notice.hours,
+         "unstarted_count": count if notice.event == "queue_ended" else 0,
          "locked_rate": rate, "amount": rate * notice.hours,
          "created_at": notice.created_at, "read": notice.read_at is not None}
-        for notice, rate, node_id, gpu, host_id in rows
+        for notice, rate, node_id, gpu, host_id, count in rows
     ]
 
 

@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../../core/api'
 import { Alert, CopyButton, Loading, Switch } from '../../core/ui'
 
-const PY_VERSIONS = ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13']
+const PY_VERSIONS = ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
 const GPUS = ['RTX 4090', 'RTX 4080', 'RTX 4070 Ti', 'RTX 3090', 'RTX 3080', 'RTX 3060', 'RTX A5000', 'RTX A6000',
   'A100 40GB', 'Tesla T4', 'GTX 1080 Ti']
 const EMPTY = {
@@ -51,7 +51,8 @@ export default function NodeForm() {
   const { nodeId } = useParams()
   const editing = !!nodeId
   const navigate = useNavigate()
-  const justCreated = useLocation().state?.created
+  const { created: justCreated, fromCheck, correction, fields } = useLocation().state || {}
+  const checkUrl = '/host/nodes/' + nodeId + '/verification'
   const [v, setV] = useState(EMPTY)
   const [key, setKey] = useState(null)
   const [errors, setErrors] = useState({})
@@ -67,14 +68,24 @@ export default function NodeForm() {
     api('/nodes/mine').then((nodes) => {
       const n = nodes.find((x) => String(x.id) === nodeId)
       if (!n) throw new Error('Node not found among your nodes.')
-      setV({
+      const values = {
         ...EMPTY, ...Object.fromEntries(Object.entries(n).map(([k, x]) => [k, x == null ? '' : x])),
         vram_gb: String(n.vram_gb), cpu_cores: String(n.cpu_cores), system_ram_gb: String(n.system_ram_gb),
         hourly_rate: String(n.hourly_rate), temperature_limit_c: n.temperature_limit_c == null ? '' : String(n.temperature_limit_c),
-      })
+      }
+      if (correction) {
+        for (const field of fields) {
+          const value = correction[field]
+          if (field === 'storage') values.storage = value + ' GB'
+          else if (field === 'python_versions') values.python_versions = value
+          else if (typeof value === 'number') values[field] = String(Math.round(value))
+          else values[field] = value
+        }
+      }
+      setV(values)
       setKey(n.agent_api_key)
     }).catch((e) => setServerError(e.message)).finally(() => setLoading(false))
-  }, [editing, nodeId])
+  }, [editing, nodeId, correction, fields])
 
   const set = (k) => (e) => {
     setSaved(false)
@@ -93,6 +104,7 @@ export default function NodeForm() {
     try {
       if (editing) {
         const n = await api(`/nodes/${nodeId}`, { method: 'PUT', body: toPayload(v) })
+        if (fromCheck) { navigate(checkUrl, { replace: true }); return }
         setKey(n.agent_api_key)
         setSaved(true)
       } else {
@@ -119,6 +131,7 @@ export default function NodeForm() {
         </div>
       </div>
       {justCreated && <Alert kind="ok">Node registered. Copy its worker-agent key — the agent uses it to bring the node online.</Alert>}
+      {correction && <Alert kind="info">Review the detected values below. Saving changes requests a new hardware check.</Alert>}
       {saved && <Alert kind="ok" onClose={() => setSaved(false)}>Changes saved.</Alert>}
       <Alert onClose={() => setServerError(null)}>{serverError}</Alert>
 
@@ -138,7 +151,7 @@ export default function NodeForm() {
               <input className={inputCls('cpu_model')} value={v.cpu_model} onChange={set('cpu_model')}
                 placeholder="e.g. AMD Ryzen 9 5900X" maxLength={100} />
             </Field>
-            <Field label="CPU cores" error={errors.cpu_cores}>
+            <Field label="Physical CPU cores" error={errors.cpu_cores}>
               <input className={inputCls('cpu_cores')} type="number" min="1" value={v.cpu_cores} onChange={set('cpu_cores')} />
             </Field>
             <Field label="System RAM (GB)" error={errors.system_ram_gb}>
@@ -146,13 +159,14 @@ export default function NodeForm() {
             </Field>
             <Field label="Storage">
               <input className="input" value={v.storage} onChange={set('storage')} placeholder="e.g. 1 TB NVMe" maxLength={100} />
+              <div className="help">Total worker volume capacity in GB or TB. Leave blank to omit this claim.</div>
             </Field>
           </div>
           <div className="divider" />
           <div className="section-title">Software environment</div>
           <Field label="Available Python versions" error={errors.python_versions}>
             <div className="filterbar">
-              {PY_VERSIONS.map((p) => (
+              {[...new Set([...PY_VERSIONS, ...v.python_versions])].map((p) => (
                 <button key={p} type="button" className={`chip sm${v.python_versions.includes(p) ? ' on' : ''}`}
                   onClick={() => togglePy(p)} aria-pressed={v.python_versions.includes(p)}>{p}</button>
               ))}
@@ -192,16 +206,17 @@ export default function NodeForm() {
           {key ? (
             <>
               <p className="muted" style={{ fontSize: 13, margin: 0 }}>Run the agent on this machine with this key to bring the node online. Keep it private.</p>
-              <div className="input-group"><input className="mono" value={key} readOnly aria-label="Worker agent key" /></div>
+              <div className="input-group"><input className="mono" type="password" value={key} readOnly aria-label="Worker agent key" /></div>
               <CopyButton text={key} label="Copy key" />
+              <Link className="btn-link" to={checkUrl}>Connect worker and verify hardware</Link>
             </>
           ) : (
             <p className="muted" style={{ fontSize: 13, margin: 0 }}>An API key is generated when you save. Run the agent on this machine to bring the node online.</p>
           )}
-          <div className="empty-note">Node shows as <b style={{ margin: '0 4px' }}>Offline</b> until the first heartbeat.</div>
+          <div className="empty-note">New rentals require a verified listing. Changing the hardware or Python versions triggers a new check.</div>
           <div className="divider" style={{ margin: 0 }} />
           <button className="btn btn-primary btn-block" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save changes' : 'Save node'}</button>
-          <Link className="btn btn-ghost btn-block" to="/host/nodes">{editing ? 'Back to My Nodes' : 'Cancel'}</Link>
+          <Link className="btn btn-ghost btn-block" to={fromCheck ? checkUrl : '/host/nodes'}>{fromCheck ? 'Cancel' : editing ? 'Back to My Nodes' : 'Cancel'}</Link>
         </div>
       </div>
     </form>

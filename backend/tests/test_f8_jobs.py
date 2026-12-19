@@ -182,6 +182,7 @@ def test_recover_after_report_gap(client, db, project, fund_existing_rental, mon
     url = f"/jobs/{jid}/resume?rental_id={target.id}&checkpoint_id={options['checkpoint_id']}"
     child = client.post(url, headers=owner).json()["id"]
     assert client.post(url, headers=owner).status_code == 409
+    assert client.delete(f"/jobs/{child}", headers=owner).status_code == 409
     assert client.get(path, headers=owner).json()["replacement_id"] == child
     assert client.get(NEXT, headers=worker).json()["job"]["id"] == child
     monkeypatch.setattr(drive.Drive, "walk", lambda *args: ([], False))
@@ -189,3 +190,77 @@ def test_recover_after_report_gap(client, db, project, fund_existing_rental, mon
     manifest = client.get(f"/agent/jobs/{child}/files", headers=worker).json()
     assert manifest["files"][0]["id"] == "saved"
     assert manifest["files"][0]["path"] == manifest["resume_path"]
+    result = client.post(f"/agent/jobs/{child}/finish", headers=worker,
+                         json={"status": "completed", "exit_code": 0})
+    assert result.json()["status"] == "completed"
+    outcome = client.get(path, headers=owner).json()
+    assert outcome["status"] == "completed" and outcome["finished_at"]
+
+
+@pytest.mark.parametrize("event", ["complete", "cancel", "late_finish", "stale_control", "heartbeat", "sweep"])
+def test_outage_cannot_be_hidden_by_late_requests(client, db, project, fund_existing_rental, event):
+    from models import NodeTelemetry, Transaction
+    from node_health import mark_offline
+
+    owner, _, agent, rental, spec = project
+    fund_existing_rental(rental)
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    assert client.get(NEXT, headers=agent).json()["job"]["id"] == jid
+    now = datetime.utcnow()
+    rental.started_at = now - timedelta(minutes=30)
+    cutoff = rental.started_at + timedelta(minutes=18)
+    db.get(Job, jid).started_at = rental.started_at
+    db.get(JobRun, jid).last_contact = cutoff + timedelta(seconds=1)
+    db.query(NodeTelemetry).update({"reported_at": cutoff})
+    if event in ("stale_control", "heartbeat", "sweep"):
+        # The telemetry thread can survive a crashed execution thread.
+        db.add(NodeTelemetry(node_id=rental.node_id, reported_at=now, **REPORT))
+    db.commit()
+    if event == "stale_control":
+        response = client.post(f"/agent/jobs/{jid}/control", headers=agent)
+        assert response.json()["action"] == "interrupted"
+    elif event == "heartbeat":
+        client.post("/agent/heartbeat", headers=agent, json=REPORT)
+    elif event == "sweep":
+        expire_jobs(db, now)
+    elif event == "late_finish":
+        response = client.post(f"/agent/jobs/{jid}/finish", headers=agent, json={"status": "completed", "exit_code": 0})
+        assert response.json()["status"] == "interrupted"
+    else:
+        assert client.post(f"/rentals/{rental.id}/{event}", headers=owner).json()["status"] == "interrupted"
+    db.expire_all()
+    assert rental.status == "interrupted" and rental.used_minutes == 18 and rental.actual_cost == 15
+    assert db.get(Job, jid).finished_at == cutoff and db.get(Job, jid).status == "interrupted"
+    assert db.get(JobRun, jid).active_node_id is None
+    mark_offline(db, now)
+    assert db.query(Transaction).filter_by(type="refund").one().amount == 35
+    assert client.get(f"/jobs/{jid}/studio", headers=owner).json()["rental"]["refund"] == 35
+    assert db.query(Transaction).filter_by(type="earning").one().amount == 15
+    node = client.get(f"/nodes/{rental.node_id}", headers=owner).json()
+    assert node["host_reliability"] == 0 and node["host_sessions"] == 1
+
+
+def test_checkpoint_skips_inaccessible_files_and_rechecks_before_resume(client, db, project, monkeypatch):
+    from models import JobOutput
+    owner, other, agent, rental, spec = project
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    db.get(Job, jid).status = "interrupted"
+    for name in ("old", "latest", "wrongsize", "blocked", "trashed", "missing"):
+        db.add(JobOutput(job_id=jid, kind="checkpoint", path="checkpoints/" + name,
+                         drive_file_id=name, size_bytes=42))
+    db.commit()
+    files = {"blocked": {"size": "42", "capabilities": {"canDownload": False}}, "trashed": {"trashed": True},
+             "wrongsize": {"size": "10"}, "latest": {"size": "42"}, "old": {"size": "42"}}
+    def lookup(self, item, fields):
+        if item not in files:
+            raise drive.DriveError(404, "Deleted")
+        return files[item]
+    monkeypatch.setattr(drive.Drive, "get", lookup)
+    options = client.get(f"/jobs/{jid}/recovery", headers=owner).json()
+    assert options["checkpoint"] == "checkpoints/latest" and not options["rentals"]
+    url = f"/jobs/{jid}/resume?rental_id={rental.id}&checkpoint_id={options['checkpoint_id']}"
+    assert client.post(url, headers=other).status_code == 404
+    assert "different node" in client.post(url, headers=owner).json()["detail"]
+    del files["latest"]
+    assert "changed" in client.post(url, headers=owner).json()["detail"]
+    assert db.query(Job).count() == 1

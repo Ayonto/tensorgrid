@@ -19,6 +19,7 @@ throttled / offline). When a job is queued on the node the agent:
 Ctrl+C stops the agent; the node goes offline after a few missed reports.
 """
 import argparse
+import getpass
 import json
 import os
 import re
@@ -35,6 +36,7 @@ from pathlib import Path
 
 from execution import Cancelled, Control, JobError, prepare
 from metrics import Sampler, read_nvidia
+from recovery import RecoveryCopy, recover_pending, worker_directory
 from sandbox import JobWorkspace, PathViolation, _is_link, cleanup_stale, is_inside
 
 class ApiError(Exception):
@@ -99,6 +101,15 @@ class Platform:
         with source.open("rb") as data:
             return self._call("POST", f"/agent/jobs/{job_id}/outputs", raw=data, params={"path": path}, timeout=600)
 
+    def recover(self, job_id, path, source):
+        try:
+            with source.open("rb") as data:
+                self._call("POST", f"/agent/jobs/{job_id}/outputs", raw=data,
+                           params={"path": path, "recovery": "true"}, timeout=600)
+        except ApiError as exc:
+            if exc.status != 410:  # Already received, or the researcher has chosen another checkpoint.
+                raise OSError(exc.detail) from exc
+
     def control(self, job_id):
         return self._call("POST", f"/agent/jobs/{job_id}/control", timeout=4)
 
@@ -151,6 +162,7 @@ def upload_results(api: Platform, ws: JobWorkspace, job_id: int, folders: list[s
         base = ws.resolve(folder, "upload")
         if not base.is_dir():
             continue
+        uploads = []
         for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
             dirnames[:] = [d for d in dirnames if not _is_link(os.path.join(dirpath, d))]
             for name in filenames:
@@ -159,14 +171,22 @@ def upload_results(api: Platform, ws: JobWorkspace, job_id: int, folders: list[s
                 if _is_link(full) or not is_inside(full, ws.root):
                     say(f"  not uploaded (link): {rel}")
                     continue
-                if rel == skip or not os.path.isfile(full):
+                if not os.path.isfile(full):
                     continue
                 try:
-                    retry(api.upload, job_id, rel, Path(full))
-                    sent += 1
-                except (ApiError, OSError) as exc:
-                    # A single bad file must not prevent saving later checkpoints.
+                    stat = os.stat(full)
+                    if stat.st_nlink != 1 or (skip and skip.get(Path(full)) == (stat.st_mtime_ns, stat.st_size)):
+                        continue
+                    uploads.append((stat.st_mtime_ns, rel, Path(full)))
+                except OSError as exc:
                     failures.append(f"{rel}: {exc}")
+        # Drive creation order should reflect checkpoint age, not directory order.
+        for _, rel, path in sorted(uploads):
+            try:
+                retry(api.upload, job_id, rel, path)
+                sent += 1
+            except (ApiError, OSError) as exc:
+                failures.append(f"{rel}: {exc}")
     if failures:
         raise JobError(f"Drive synchronization failed for {len(failures)} file(s). {failures[0]}")
     return sent
@@ -200,7 +220,7 @@ def sync_checkpoints(api, ws, jid, folder, seen, say):
                 continue
             stat = path.stat()
             version = (stat.st_mtime_ns, stat.st_size)
-            if stat.st_size and seen.get(path) != version and time.time() - stat.st_mtime >= 5:
+            if stat.st_nlink == 1 and stat.st_size and seen.get(path) != version and time.time() - stat.st_mtime >= 5:
                 candidates.append((version, path))
     for version, path in sorted(candidates):
         try:
@@ -234,15 +254,19 @@ def _execute(api, job, ws, control, emit, say, timeout):
         env["TG_RESUME_CHECKPOINT"] = manifest["resume_path"]
     if manifest.get("config_path"):
         env["TG_CONFIG_FILE"] = manifest["config_path"]
+    recovery = RecoveryCopy(ws)
+    recovery.start(folders[1], manifest)
+    staged = {}
+    for item in manifest["files"]:
+        if item["path"].casefold().startswith(folders[1].casefold() + "/"):
+            path = ws.resolve(item["path"], "upload")
+            stat = path.stat()
+            staged[path] = (stat.st_mtime_ns, stat.st_size)
     try:
         python = prepare(ws, job["python_version"], job.get("dependency_file"), control.check, emit)
         emit("worker", f"Running {script}\n")
         done = threading.Event()
-        seen = {}
-        if manifest.get("resume_path"):
-            restored = ws.resolve(manifest["resume_path"], "upload")
-            stat = restored.stat()
-            seen[restored] = (stat.st_mtime_ns, stat.st_size)
+        seen = staged.copy()
 
         def monitor():
             while not done.wait(15):
@@ -271,9 +295,15 @@ def _execute(api, job, ws, control, emit, say, timeout):
         # The process has exited and its writers are closed. Keep the assignment
         # open while synchronizing even when it ended because of cancellation.
         try:
-            count = upload_results(api, ws, jid, folders, say, skip=manifest.get("resume_path"))
+            count = upload_results(api, ws, jid, folders, say, skip=staged)
+            recovery.discard()
             say(f"  saved {count} result file(s) to Google Drive")
-        except (OSError, ApiError, PathViolation) as exc:
+        except (OSError, ApiError, PathViolation, JobError, KeyboardInterrupt) as exc:
+            recovery.capture()
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            if control.action == "interrupted" or time.monotonic() - control.last_seen > 15:
+                raise Cancelled("interrupted", "Worker lost contact during result synchronization.") from exc
             raise JobError(f"Drive synchronization failed: {exc}") from exc
     return status, code, message
 
@@ -328,9 +358,13 @@ def heartbeats(api: Platform, sampler: Sampler, every: list, stop: threading.Eve
             r = api.heartbeat(sampler.read())
             every[0] = r.get("report_every_seconds", every[0])
             sampler.set_simulated_vram(r.get("vram_gb"))
-            if r["status"] != last:
-                log(f"node #{r['node_id']} is {r['status']}")
-                last = r["status"]
+            state = (r["status"], r.get("verification_status"), r.get("mismatched_fields"))
+            if state != last:
+                info = f", hardware {state[1]}" if state[1] else ""
+                if state[2]:
+                    info += " (" + ", ".join(state[2]) + ")"
+                log(f"node #{r['node_id']} is {r['status']}{info}")
+                last = state
         except ApiError as e:
             log(f"report refused: {e.detail}")
             if e.status == 401:
@@ -348,6 +382,7 @@ def heartbeats(api: Platform, sampler: Sampler, every: list, stop: threading.Eve
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--key", default=os.getenv("TG_AGENT_KEY"), help="the node's worker-agent key")
+    ap.add_argument("--prompt-key", action="store_true", help="read the node key without echoing it")
     ap.add_argument("--api", default=os.getenv("TG_API", "http://localhost:8000"), help="TensorGrid API URL")
     ap.add_argument("--work-dir", default=str(Path(tempfile.gettempdir()) / "tensorgrid-agent"),
                     help="where isolated job folders are created")
@@ -355,10 +390,12 @@ def main(argv=None) -> int:
     ap.add_argument("--no-jobs", action="store_true", help="only report telemetry, never take jobs")
     ap.add_argument("--once", action="store_true", help="send one report, print it and exit")
     args = ap.parse_args(argv)
+    if args.prompt_key:
+        args.key = getpass.getpass("Node API key: ").strip()
     if not args.key:
         ap.error("--key is required (copy it from Telemetry or My Nodes)")
 
-    api, sampler = Platform(args.api, args.key), Sampler(simulate=args.simulate)
+    api, sampler = Platform(args.api, args.key), Sampler(simulate=args.simulate, work_dir=args.work_dir)
     if args.once:
         report = sampler.read()
         print(json.dumps(report, indent=2))
@@ -369,15 +406,32 @@ def main(argv=None) -> int:
             return 1
         return 0
 
-    removed = cleanup_stale(args.work_dir)
+    try:
+        with worker_directory(args.work_dir, args.api, args.key) as folder:
+            return serve(api, sampler, args, folder)
+    except OSError as exc:
+        log(f"Check the work directory and whether this worker is already running: {exc}")
+        return 1
+
+
+def serve(api, sampler, args, folder):
+    # A crash can leave a checkpoint in the old sandbox. Rescue it before cleanup.
+    recover_pending(api, folder, log)
+    removed = cleanup_stale(folder)
     log(f"TensorGrid agent -> {args.api}  ({'simulated GPU' if sampler.simulate else 'reading this machine'})")
     if removed:
         log(f"removed {len(removed)} leftover job folder(s) from an earlier run")
     stop, every = threading.Event(), [10]
     sample_now = threading.Event()
     threading.Thread(target=heartbeats, args=(api, sampler, every, stop, sample_now), daemon=True).start()
+    retry_at = time.monotonic() + 30
+    check_next = False
     try:
-        while not stop.wait(every[0]):
+        while not stop.wait(0 if check_next else every[0]):
+            check_next = False
+            if time.monotonic() >= retry_at:
+                recover_pending(api, folder, log)
+                retry_at = time.monotonic() + 30
             if args.no_jobs or args.simulate or not read_nvidia():
                 continue
             try:
@@ -387,7 +441,9 @@ def main(argv=None) -> int:
             if job:
                 # Short jobs can finish before the next scheduled F5 heartbeat.
                 sample_now.set()
-                run_job(api, job, args.work_dir)
+                run_job(api, job, folder)
+                # Recheck the server queue immediately after sync. It may now be paused or closed.
+                check_next = True
     except KeyboardInterrupt:
         log("stopping")
         return 0

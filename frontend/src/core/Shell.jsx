@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { MODES, useAuth } from './auth'
 import { hasRoute, navFor } from './registry'
@@ -60,25 +60,15 @@ export default function Shell() {
   const { user, mode } = useAuth()
   const links = navFor(mode)
   const { pathname } = useLocation()
-  const nav = useRef(null)
-  useEffect(() => {
-    const bar = nav.current
-    const showActiveTab = () => {
-      if (bar.scrollWidth > bar.clientWidth) {
-        bar.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-      }
-    }
-    showActiveTab()
-    window.addEventListener('resize', showActiveTab)
-    return () => window.removeEventListener('resize', showActiveTab)
-  }, [mode, pathname])
+  // Keep filters and tab changes in place, but open each page at its heading.
+  useLayoutEffect(() => { window.scrollTo(0, 0) }, [pathname])
   return (
     <>
       <header className="appbar">
-        <Link to="/" className="brand">
-          <span className="logo"><img src={brandMark} width="18" alt="" /></span>TensorGrid
+        <Link to="/" className="brand" aria-label="TensorGrid">
+          <span className="logo"><img src={brandMark} width="18" alt="" /></span><span>TensorGrid</span>
         </Link>
-        <nav className="nav" ref={nav}>
+        <nav className="nav" data-mode={mode}>
           {links.map((t) => (t.path ? (
             <NavLink key={t.label} to={t.path} className={({ isActive }) => (isActive ? 'active' : '')}>
               {t.label}

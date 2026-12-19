@@ -116,6 +116,7 @@ export default function Booking() {
         <div className="between"><span className="muted">Wallet</span><b className="num">{bdt(wallet.balance)}</b></div>
         <p className="help">Billing starts when the rental activates. You pay per minute, including setup time. Unused escrow returns to your wallet.</p>
         {!available ? <Alert kind="warn">{node.host_id === user.id ? 'You cannot rent your own node.' :
+          node.verification_status !== 'verified' ? 'This node needs hardware verification before booking.' :
           node.status === 'online' && node.accept_new_rentals ? 'Waiting for a recent live GPU report.' : 'This node is unavailable.'}{' '}
           <Link to="/marketplace" className="btn-link">Browse GPUs</Link></Alert>
           : valid && missing > 0 ? <Alert kind="warn">You need {bdt(missing / 100)} more. <Link to="/wallet/add-funds" className="btn-link">Add funds</Link></Alert>

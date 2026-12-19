@@ -4,10 +4,11 @@ from decimal import Decimal
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
 
 import config
-from models import BillingRequest, Node, NodeTelemetry, Rental, Transaction, User, Wallet
+from job_queue import close_waiting
+from models import BillingRequest, Job, JobRun, Node, NodeTelemetry, NodeVerification, Rental, Transaction, User, Wallet
 
 CENT = Decimal("0.01")
 MAX_MONEY = Decimal("9999999999.99")
@@ -71,9 +72,13 @@ def reserve_escrow(db, wallet, amount, *, reference, rental_id):
 
 def lock_node(db, node_id):
     begin_write(db)
-    node = db.get(Node, node_id, with_for_update=True, populate_existing=True)
+    node = db.get(Node, node_id, with_for_update=True, populate_existing=True,
+                  options=[lazyload(Node.verification)])
     if not node:
         raise HTTPException(404, "Node not found.")
+    # A regular SELECT can see an old snapshot after waiting for a concurrent edit.
+    node.verification = (db.query(NodeVerification).filter_by(node_id=node_id, current=True)
+                         .populate_existing().with_for_update().one_or_none())
     return node
 
 
@@ -92,7 +97,8 @@ def report_timeout():
 
 
 def _listed(node):
-    return node.status == "online" and node.accept_new_rentals and node.hourly_rate > 0
+    return (node.status == "online" and node.accept_new_rentals and node.hourly_rate > 0
+            and node.verification_status == "verified")
 
 
 def _live(report, now):
@@ -116,6 +122,8 @@ def available_node_ids(db, nodes):
 
 
 def require_available(db, node, now):
+    if node.verification_status != "verified":
+        raise HTTPException(409, "A verified hardware listing is required before renting this node.")
     if not _listed(node):
         raise HTTPException(409, "Node is unavailable for rental.")
     if db.query(Rental.id).filter_by(node_id=node.id, status="active").with_for_update().first():
@@ -156,6 +164,17 @@ def verify_hold(db, rental, wallet):
         raise HTTPException(409, "The rental's escrow is inconsistent. No funds were moved.")
 
 
+def _lost_contact(db, rental, node, now):
+    # A healthy telemetry process does not imply that the training worker is alive.
+    from job_execution import CONTACT_TIMEOUT
+    end = min(now, rental.ends_at or now)
+    row = (db.query(JobRun.last_contact).join(Job, Job.id == JobRun.job_id)
+           .filter(JobRun.active_node_id == node.id, Job.rental_id == rental.id,
+                   Job.status == "running", JobRun.last_contact < end - CONTACT_TIMEOUT)
+           .with_for_update().first())
+    return row[0] if row else None
+
+
 def settle(db, rental, node, reason, now):
     """Requires locked rental and node. Pending requests get their entire hold back."""
     if rental.status not in ("requested", "active"):
@@ -164,10 +183,15 @@ def settle(db, rental, node, reason, now):
     minutes, charge = 0, Decimal(0)
     if active:
         end = min(now, rental.ends_at or now)
-        through = last_valid(db, rental, end, lock=True)
+        lost = _lost_contact(db, rental, node, now)
+        through = last_valid(db, rental, lost or end, lock=True)
+        # A manual completion or cancellation can race the offline sweep.
+        last_seen = through or rental.started_at
+        if lost or not last_seen or end - last_seen > report_timeout():
+            reason = "interrupted"
         # Normal expiry with continuous service gets the full booked duration.
         # For any early termination the cutoff is always the last real report.
-        if rental.ends_at and now >= rental.ends_at:
+        elif rental.ends_at and now >= rental.ends_at:
             if through and end - through <= report_timeout():
                 through, reason = end, "completed"
             else:
@@ -192,16 +216,16 @@ def settle(db, rental, node, reason, now):
         record_txn(db, renter, type="refund", amount=refund, rental_id=rental.id,
                    reference=f"Rental #{rental.id} · {reason} · unused escrow")
     if active:
+        close_waiting(db, rental, min(now, rental.ends_at or now))
         if node.status == "busy":
             node.status = "online"
         if reason in ("completed", "interrupted"):
             node.sessions_count = (node.sessions_count or 0) + 1
         if reason == "interrupted":
             from job_execution import interrupt_rental, latest_report
-            report = latest_report(db, node.id)
-            # At ordinary expiry a reachable worker can still finish its final upload.
-            if (not rental.ends_at or now < rental.ends_at or not report or report.simulated
-                    or now - report.reported_at > report_timeout() or node.status == "offline"):
+            # At normal expiry a reachable worker may still be uploading final results.
+            expiring = rental.ends_at and now >= rental.ends_at
+            if lost or not expiring or node.status == "offline" or not _live(latest_report(db, node.id), now):
                 interrupt_rental(db, rental.id, through or rental.started_at or now)
             node.interrupted_count = (node.interrupted_count or 0) + 1
     rental.status = reason
@@ -218,7 +242,7 @@ def settle_if_due(db, rental, node, now, *, invalid_report=False):
     interrupted = invalid_report or node.status in ("removed", "flagged", "offline")
     if not expired and not interrupted:
         last = last_valid(db, rental, now, lock=True) or rental.started_at
-        interrupted = not last or now - last > report_timeout()
+        interrupted = not last or now - last > report_timeout() or bool(_lost_contact(db, rental, node, now))
     if expired or interrupted:
         settle(db, rental, node, "interrupted" if interrupted else "completed", now)
 

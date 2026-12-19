@@ -69,7 +69,7 @@ function Sessions({ node, requests, active, onUpdate }) {
     <Alert onClose={() => setError('')}>{error}</Alert>
     <section className="panel host-sessions">
       <div className="panel-head"><h3>Rental requests</h3><span className={'actions badge ' + (requests.length ? 'busy' : 'off')}>{requests.length} pending</span></div>
-      {requests.length ? <table className="table finance-table">
+      {requests.length ? <table className="table stack-table finance-table">
         <thead><tr><th>Researcher</th><th>Hours</th><th>Rate</th><th aria-label="Actions" /></tr></thead>
         <tbody>{requests.map(r => <tr key={r.id}>
           <td className="finance-main"><span className="t-main">{r.renter_name}</span><small className="muted">#{r.id} · {timeAgo(r.created_at)}</small></td>
@@ -82,11 +82,13 @@ function Sessions({ node, requests, active, onUpdate }) {
           </div></td>
         </tr>)}</tbody>
       </table> : <div className="panel-body muted">No pending requests for this node.</div>}
-      {unavailable && !!requests.length && <div className="panel-body muted">{node.status === 'online' && node.accept_new_rentals
+      {unavailable && !!requests.length && <div className="panel-body muted">{node.verification_status !== 'verified'
+        ? <Link className="btn-link" to={'/host/nodes/' + node.id + '/verification'}>Verify this node before approval</Link>
+        : node.status === 'online' && node.accept_new_rentals
         ? 'A recent live GPU report is required before approval.' : 'You can accept a request when the node is available.'}</div>}
       <div className="panel-head"><h3>Active sessions</h3><span className="badge accent actions">Rate locked</span></div>
       {active.length ? <>
-        <table className="table finance-table">
+        <table className="table stack-table finance-table">
           <thead><tr><th>Researcher</th><th>Started</th><th>Locked rate</th><th>Est. earnings</th><th>Status</th></tr></thead>
           <tbody>{active.map(r => <tr key={r.id}>
             <td className="finance-main"><span className="t-main">{r.renter_name}</span>

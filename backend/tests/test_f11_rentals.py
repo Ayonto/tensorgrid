@@ -8,7 +8,8 @@ from models import NodeTelemetry, Rental, RentalNotice, Transaction, Wallet
 NODE = dict(gpu_model="RTX 4090", vram_gb=24, cpu_model="Ryzen", cpu_cores=8,
             system_ram_gb=32, python_versions=["3.11"], hourly_rate=95.25)
 REPORT = dict(gpu_util_pct=5, vram_used_gb=2, vram_total_gb=24, gpu_temp_c=40,
-              cpu_util_pct=8, ram_used_gb=4, ram_total_gb=32, simulated=False)
+              cpu_util_pct=8, ram_used_gb=4, ram_total_gb=32, simulated=False,
+              gpu_name="RTX 4090", cpu_model="Ryzen", cpu_cores=8, storage_gb=512, python_versions=["3.11"])
 
 
 @pytest.fixture

@@ -2,17 +2,22 @@
 
 Researchers discover/compare nodes; hosts register and manage machines.
 """
+import io
+from pathlib import Path
 import secrets
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from billing import available_node_ids, lock_node
 from database import get_db
 from deps import get_current_user, require_host
-from models import Node, Rental, User, WorkspaceViolation
+from models import Node, NodeVerification, Rental, User, WorkspaceViolation
 from schemas import NodeCreate, NodeOwner, NodePublic, NodeUpdate
+from verification import check_out, registered, request_check
 
 router = APIRouter(prefix="/nodes", tags=["F1 · Marketplace & Nodes"])
 
@@ -60,6 +65,7 @@ def _serialize(node: Node, *, with_key: bool = False, reputation: tuple | None =
         "accept_new_rentals": node.accept_new_rentals,
         "auto_accept": node.auto_accept,
         "rental_available": available,
+        "verification_status": node.verification_status,
         "status": node.status,
         "cuda_version": node.cuda_version,
         "driver_version": node.driver_version,
@@ -108,6 +114,50 @@ def my_nodes(db: Session = Depends(get_db), host: User = Depends(require_host), 
     return [_serialize(n, with_key=include_keys, reputation=rep, available=n.id in ready) for n in nodes]
 
 
+@router.get("/worker-agent.zip", summary="Download the worker with setup instructions")
+def worker_agent(_: User = Depends(require_host)):
+    # Never archive a working directory, private config, host credentials or jobs.
+    folder = Path(__file__).resolve().parents[2] / "agent"
+    files = ("agent.py", "metrics.py", "hardware.py", "sandbox.py", "execution.py", "guard_boot.py",
+             "recovery.py", "requirements.txt", "CONNECT.md")
+    archive = io.BytesIO()
+    with ZipFile(archive, "w", ZIP_DEFLATED) as bundle:
+        for name in files:
+            path = folder / name
+            if not path.is_file() or path.is_symlink():
+                raise HTTPException(503, "The worker package is incomplete. Contact the server administrator.")
+            bundle.write(path, name)
+    return Response(archive.getvalue(), media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="tensorgrid-agent.zip"', "Cache-Control": "no-store",
+    })
+
+
+def _own_node(node, host):
+    if not node or node.status == "removed" or node.host_id != host.id:
+        raise HTTPException(404, "Node not found.")
+    return node
+
+
+@router.get("/{node_id}/verification", summary="Compare registered resources with worker reports")
+def verification(node_id: int, db: Session = Depends(get_db), host: User = Depends(require_host),
+                 limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0)):
+    node = _own_node(db.get(Node, node_id), host)
+    checks = (db.query(NodeVerification).filter_by(node_id=node.id)
+              .order_by(NodeVerification.checked_at.desc(), NodeVerification.id.desc())
+              .offset(offset).limit(limit + 1).all())
+    return {"node_id": node.id, "registered": registered(node), "status": node.verification_status,
+            "current": check_out(node.verification) if node.verification else None,
+            "history": [check_out(row) for row in checks[:limit]], "more": len(checks) > limit}
+
+
+@router.post("/{node_id}/verification", summary="Require a fresh worker report to verify this node")
+def reverify(node_id: int, db: Session = Depends(get_db), host: User = Depends(require_host)):
+    node = _own_node(lock_node(db, node_id), host)
+    result = check_out(request_check(db, node))
+    db.commit()
+    return result
+
+
 @router.get("/{node_id}", response_model=NodePublic, summary="Node detail")
 def get_node(node_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     node = db.get(Node, node_id)
@@ -150,10 +200,13 @@ def update_node(node_id: int, payload: NodeUpdate, db: Session = Depends(get_db)
         raise HTTPException(status_code=404, detail="Node not found.")
     if node.host_id != host.id:
         raise HTTPException(status_code=403, detail="You can only edit your own nodes.")
+    before = registered(node)
     for field, value in payload.model_dump(exclude_unset=True).items():
         if value is None and field not in ("storage", "temperature_limit_c"):
             raise HTTPException(422, f"{field} cannot be null.")
         setattr(node, field, value)
+    if before != registered(node):
+        request_check(db, node, reason="edited")
     db.commit()
     db.refresh(node)
     return _serialize(node, with_key=True, available=node.id in available_node_ids(db, [node]))
@@ -174,7 +227,7 @@ def delete_node(node_id: int, db: Session = Depends(get_db), host: User = Depend
                                    "rentals and wait for them to finish before removing it.")
     has_history = (db.query(Rental).filter(Rental.node_id == node_id).count()
                    or db.query(WorkspaceViolation).filter(WorkspaceViolation.node_id == node_id).count())
-    if has_history:
+    if has_history or node.verification is not None:
         # keep the row so past rentals/billing still point at it; delist it and revoke its agent key
         node.status, node.accept_new_rentals, node.agent_api_key = "removed", False, None
     else:

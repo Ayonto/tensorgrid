@@ -9,6 +9,9 @@ TensorGrid is a GPU rental marketplace built for CSE471 project, BRAC University
 | Area | Available today | Where to start |
 | --- | --- | --- |
 | Marketplace & nodes | Filter GPUs by VRAM, price, or availability. Inspect host reliability and register or edit your own machines. | **Researcher → Marketplace** or **Host → My Nodes** |
+| Hardware verification | Download the worker, compare registered and detected resources, correct mismatches and review past reports. | **Host → My Nodes → verification status** · [Worker setup](agent/CONNECT.md) |
+| Session recovery | Check refunded escrow, recover an interrupted training run from Google Drive and track its replacement. | **Researcher → My Jobs → interrupted job** |
+| Training job queue | Order pending jobs, pause automatic starts and decide what happens if training fails. | **Researcher → My Jobs → Job queue** |
 | Accounts & administration | Manage accounts, review applications, monitor nodes and jobs, and resolve complaints. See the [administration API guide](docs/administration.md). | **Account** or **Admin → Users** |
 | Workspace isolation | Run the host-side sandbox demo and inspect blocked file access reported by a node. | **Host → Workspace Security** |
 | Wallets & billing | Add verified shurjoPay test credit, extend rentals and review charges, refunds and earnings. | **Researcher → Wallet** or **Host → Earnings** · [Sandbox setup](SHURJOPAY_SETUP.md) |
@@ -55,12 +58,48 @@ npm.cmd run dev
 
 Open the [web app](http://localhost:5173). In the seeded demo, choose **Shahriar Rahman** under developer sign-in to browse the marketplace, or **Rafiq Hasan** to manage the sample GPUs. The [proxied health endpoint](http://localhost:5173/api/health) should return `{"status":"ok"}`.
 
+## Verify a compute node
+
+Restart the API after updating. Startup creates the `node_verifications` table automatically. Keep the existing database and make sure the server can read the adjacent `agent/` directory to build the ZIP. Existing and demo nodes start in **Pending Verification** until a current worker sends a complete, non-simulated report.
+
+1. In **Host → My Nodes**, open the node's verification status and choose **Download worker ZIP**.
+2. Extract the archive on the GPU machine. Follow the [connection instructions](agent/CONNECT.md) using the node's own API key. Replace older workers between rentals.
+3. Review the comparison. For **Mismatch**, select **Review detected values in editor**, check the proposed changes and save. An edit to a resource or **Re-verify** pauses new rentals until the next report. Changes to pricing alone keep verification intact.
+4. Open **Verification history** to inspect previous listings, reports and mismatches. Identical recurring reports share one entry. Researchers see the verification status and advertised specs. The detailed comparison is private to the host.
+
+The worker checks the first NVIDIA GPU, its VRAM, the CPU model and physical cores, system RAM, the total capacity of the job volume, and accessible Python versions. Whole-GiB memory listings allow 0.5 GiB or 2% variation, whichever is greater. Storage uses decimal GB/TB or binary GiB/TiB with a 1% tolerance. If storage is left blank the worker still measures it. Every advertised Python version must be detected.
+
+**Verified** means a worker report matched the listing. A host controlling the worker and key can falsify a report. TensorGrid does not perform hardware attestation. New bookings and approvals independently require a recent real report and an available node.
+
+## Run several jobs on one rental
+
+Restart the API after updating. It creates `rental_queues` and `job_queue_entries` automatically and preserves existing jobs. The updated [worker](agent/CONNECT.md) checks for the next job immediately after finishing synchronization. Existing protocol 2 workers pick up jobs on their next poll.
+
+1. Open **My Jobs → Job queue** and select an active rental. Each rental has its own queue and settings. To arrange everything before the first job starts, select **Pause queue**.
+2. Use **Add job**, choose a workspace, configure the script, and select **Review job → Add to queue**. Repeat for each run. A draft enters the queue only when launched.
+3. Use the arrow buttons to move waiting jobs. **Remove** keeps a stopped entry in job history. A job that has already started can only be stopped in its training studio.
+4. Select **Continue to next job** or **Pause queue** under **When a job fails**. By default the worker continues and can start a new job whenever the rental has time left. Choose a minimum time to hold new starts near the deadline. This setting cannot predict the duration of a script.
+5. Select **Resume queue** if paused. You can close the browser. Pausing leaves any running job, rental clock and billing active. The worker waits for the current run to finish syncing before starting another.
+
+When the rental ends, **Rental updates** shows a private notification with the number of jobs that never started. Open it to see their names and submission times. Those jobs stay in history and never move to another rental automatically.
+
+## Recover an interrupted session
+
+The default worker interval is 10 seconds. After three missed reports, the server detects the gap during its next check or when the host reconnects. The job control channel also has a 45-second timeout in case telemetry continues after training loses contact. Billing uses whole minutes through the last valid report, capped at the last job contact if that channel failed. Settlement releases unused escrow once. The marketplace shows the host's completed sessions divided by completed plus interrupted sessions across their nodes.
+
+1. Connect Google Drive in **Workspaces**. Write self-contained checkpoints to the directory in `TG_CHECKPOINT_DIR`. Save to a temporary file outside the checkpoint folder, then move the finished file into place. The worker periodically syncs stable snapshots while the script runs.
+2. In **My Jobs**, open the interrupted job. Review the refund and the latest available checkpoint. The app checks tracked Drive files from newest to oldest and skips missing, trashed, empty, inaccessible or size-mismatched files.
+3. Choose a live rental on a different node offering the same Python version. If needed, rent one in Marketplace and return to the interrupted job. Select **Resume on this node**. The replacement uses its own rental's locked rate.
+4. The replacement script must read the path in `TG_RESUME_CHECKPOINT` and restore the saved training state. A matching file size cannot guarantee that the checkpoint is valid. The original job links to the replacement and its status.
+
+If the disconnected worker has an unsent checkpoint, the updated agent can retry on reconnect. A powered-off computer cannot upload files or perform cleanup until the agent runs again. See [worker recovery and cleanup](agent/CONNECT.md#recovery-and-cleanup).
+
 ## How the pieces fit
 
 ```mermaid
 flowchart LR
     Web["React web app · 5173"] -->|"Vite proxies /api"| API["FastAPI · 8000"]
-    Agent["Host workspace agent"] -->|"Reports blocked access"| API
+    Agent["Host workspace agent"] -->|"Hardware, telemetry and blocked access"| API
     API -->|"SQLAlchemy"| DB[("TiDB")]
 ```
 

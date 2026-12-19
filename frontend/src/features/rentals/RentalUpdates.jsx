@@ -7,6 +7,7 @@ import { useSnapshot } from '../wallet/useSnapshot'
 import './rentalUpdates.css'
 
 function title(item) {
+  if (item.event === 'queue_ended') return 'Rental ended with jobs waiting'
   if (item.event === 'requested') return item.for_host ? 'New rental request' : 'Awaiting host approval'
   if (item.event === 'confirmed') return 'Rental confirmed'
   return item.event === 'declined' ? 'Request declined' : 'Request cancelled'
@@ -58,7 +59,8 @@ export default function RentalUpdates() {
       }
       // Pull the latest status before opening a rental in a tab that may have been idle.
       refresh()
-      navigate(item.for_host ? '/host/rentals?node=' + item.node_id : '/rentals?rental=' + item.rental_id)
+      navigate(item.event === 'queue_ended' ? '/jobs/queue?rental_id=' + item.rental_id :
+        item.for_host ? '/host/rentals?node=' + item.node_id : '/rentals?rental=' + item.rental_id)
     } catch (e) { setProblem(e.message) }
     finally { setBusy(false) }
   }
@@ -84,8 +86,10 @@ export default function RentalUpdates() {
           <small title={dateTime(item.created_at)}>{timeAgo(item.created_at)}</small>
         </span>
         <span>{item.gpu_model} · Rental #{item.rental_id} · {item.for_host ? 'Host' : 'Researcher'}</span>
-        <small>{item.hours} h × {bdt(item.locked_rate)}/hr · {bdt(item.amount)} {
-          ['declined', 'cancelled'].includes(item.event) ? 'returned' : 'reserved at booking'}</small>
+        {item.event === 'queue_ended'
+          ? <small>{item.unstarted_count} {item.unstarted_count === 1 ? 'job' : 'jobs'} did not start. View queue</small>
+          : <small>{item.hours} h × {bdt(item.locked_rate)}/hr · {bdt(item.amount)} {
+            ['declined', 'cancelled'].includes(item.event) ? 'returned' : 'reserved at booking'}</small>}
       </button>)}
     </section>}
   </div>

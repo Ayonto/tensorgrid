@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../core/auth'
 import { bdt, initials } from '../../core/format'
-import { Alert, Empty, Loading, NodeStatus, Switch } from '../../core/ui'
-import { useFetch } from '../../core/useFetch'
+import { Alert, Empty, Loading, NodeStatus, Switch, VerificationBadge } from '../../core/ui'
+import { useSnapshot } from '../wallet/useSnapshot'
 import EstimateResources from './EstimateResources'
 
 const VRAM_STEPS = [8, 16, 24, 48]
@@ -35,10 +35,11 @@ function GpuCard({ node, mine }) {
       </div>
       <div className="gpu-meta">
         {node.cpu_model}
+        <VerificationBadge status={node.verification_status} />
         {mine && <span className="badge accent">Your node</span>}
         {node.status === 'online' && !node.accept_new_rentals && <span className="badge">Not taking rentals</span>}
         {available && <span className="badge accent">{node.auto_accept ? 'Instant rental' : 'Host approval'}</span>}
-        {node.status === 'online' && node.accept_new_rentals && !node.rental_available &&
+        {node.verification_status === 'verified' && node.status === 'online' && node.accept_new_rentals && !node.rental_available &&
           <span className="badge busy">Awaiting live GPU report</span>}
       </div>
       <div className="gpu-foot">
@@ -70,7 +71,8 @@ export default function Marketplace() {
   if (f.minVram) params.set('min_vram', f.minVram)
   if (Number(f.maxPrice) > 0) params.set('max_price', f.maxPrice)
   if (f.onlineOnly) params.set('online_only', 'true')
-  const { data: listings, error, loading } = useFetch(`/nodes?${params}`)
+  const { data, error } = useSnapshot([`/nodes?${params}`])
+  const listings = data?.[0]
   const set = (k) => (v) => setF((s) => ({ ...s, [k]: v }))
   const ready = listings?.filter(n => n.rental_available && n.host_id !== user.id)
   const nodes = f.onlineOnly ? ready : listings
@@ -86,7 +88,7 @@ export default function Marketplace() {
         <div className="actions">
           <select className="select" style={{ width: 'auto' }} value={f.sort} onChange={(e) => set('sort')(e.target.value)}
             aria-label="Sort nodes">
-            {SORTS.map(([v, l]) => <option key={v} value={v}>↑↓ {l}</option>)}
+            {SORTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </div>
       </div>
@@ -94,8 +96,8 @@ export default function Marketplace() {
         <aside className="card stack" style={{ alignSelf: 'start' }}>
           <div>
             <div className="section-title">Search</div>
-            <label className="search">⌕
-              <input placeholder="GPU model…" value={f.q} onChange={(e) => set('q')(e.target.value)} />
+            <label className="search">
+              <input type="search" aria-label="Search GPU models" placeholder="GPU model…" value={f.q} onChange={(e) => set('q')(e.target.value)} />
             </label>
           </div>
           <div>
@@ -137,12 +139,12 @@ export default function Marketplace() {
 
         <div>
           <Alert>{error}</Alert>
-          {loading && !nodes && <Loading label="Loading nodes…" />}
+          {!error && !nodes && <Loading label="Loading nodes…" />}
           {nodes && nodes.length === 0 && (
             <div className="card"><Empty title="No nodes match these filters">Try a lower VRAM or a higher price limit.</Empty></div>
           )}
           {nodes && nodes.length > 0 && (
-            <div className="grid cols-3" style={{ opacity: loading ? 0.6 : 1 }}>
+            <div className="grid cols-3">
               {nodes.map((n) => <GpuCard key={n.id} node={n} mine={n.host_id === user.id} />)}
             </div>
           )}

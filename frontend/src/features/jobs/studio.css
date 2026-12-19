@@ -1,7 +1,11 @@
 /* F9 · The terminal and the final results share one job URL. */
 .studio .page-head > div, .studio .panel, .studio-stats > * { min-width: 0; }
-.studio .page-head .actions, .studio .panel-head { flex-wrap: wrap; }
-.studio h1 .badge { vertical-align: middle; letter-spacing: normal; }
+.studio-recovery { margin-bottom: 16px; overflow-wrap: anywhere; }
+.studio-recovery .panel-body { display: grid; gap: 10px; font-size: 14px; }
+.studio-recovery .panel-body > * { min-width: 0; }
+.studio-recovery p { margin: 0; line-height: 1.6; }
+.studio-recovery code { font: 13px var(--mono); }
+.studio-recovery .recovery-option { border-top: 1px solid var(--border); padding-top: 12px; gap: 12px; }
 .studio small, .studio-results p { font-size: 12px; color: var(--muted); }
 .studio-command, .studio-stats { display: grid; gap: 14px; margin-bottom: 16px; }
 .studio-command {
@@ -28,7 +32,7 @@
 .studio-spec a { font-size: 13px; }
 .studio-terminal { overflow: hidden; }
 .studio-terminal .panel-head { border: none; padding-bottom: 10px; }
-.studio-live { color: #087747; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.studio-live { color: var(--success-text); font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
 .studio-live::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
 .terminal-tools, .terminal-pages { display: flex; align-items: center; gap: 8px; padding: 0 16px 12px; }
 .terminal-tools .input { padding: 7px 10px; max-width: 350px; min-width: 0; margin-right: auto; }
@@ -37,9 +41,6 @@
 .console.studio-log {
   height: clamp(270px, 34vh, 410px);
   max-height: none;
-  background: #0b0c0a;
-  color: #e4e6e3;
-  font: 12px/1.95 var(--mono);
   font-variant-numeric: tabular-nums;
   border-radius: 0;
   padding: 12px 16px;
@@ -50,12 +51,9 @@
 .studio-log.wrap-lines { white-space: pre-wrap; }
 .studio-log:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .log-row { display: grid; grid-template-columns: 9ch 7ch minmax(0, 1fr); gap: 10px; }
-.log-row time { color: #a1aaa4; }
-.log-row b { font-weight: 500; color: #00e676; }
-.log-row.stderr b { color: #ff9d98; }
-.log-row.worker b { color: #b8c0ba; }
+.log-row b { font-weight: 500; }
 .wrap-lines .log-row span { overflow-wrap: anywhere; }
-.log-row.source { background: #143d28; box-shadow: -3px 0 #00e676; }
+.log-row.source { background: color-mix(in srgb, var(--accent) 26%, transparent); box-shadow: -3px 0 var(--accent); }
 .studio-metrics { padding: 14px 16px 16px; }
 .studio-metrics h3 { font-size: 14px; }
 .studio-metrics > div:last-child { display: flex; flex-wrap: wrap; margin-top: 12px; gap: 8px; }

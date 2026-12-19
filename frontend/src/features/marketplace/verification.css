@@ -1,0 +1,52 @@
+.hw-page { font-variant-numeric: tabular-nums }
+.hw-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); align-items: start; gap: 16px }
+.hw-main { min-width: 0; display: grid; gap: 16px }
+.hw-page .panel { min-width: 0; overflow: hidden }
+.hw-summary { font-size: 13px }
+.hw-summary .muted, .hw-foot { font-size: 12px }
+.hw-summary p { margin: 14px 0 0 }
+.hw-summary .btn-link { display: inline-block; margin-top: 8px }
+.hw-table { table-layout: fixed; font-size: 13px; border-top: 1px solid var(--border) }
+.hw-table th, .hw-table td { overflow-wrap: anywhere }
+.hw-table tbody th { text-align: left; font-weight: 600; padding: 13px 16px }
+.hw-table tbody tr:not(:last-child) th { border-bottom: 1px solid var(--border) }
+.hw-table tbody tr:hover th { background: var(--surface-2) }
+.hw-table thead th:first-child { width: 21% }
+.hw-table thead th:last-child { width: 124px }
+.hw-table .hw-different, .hw-table tbody tr.hw-different:hover > * { background: var(--danger-weak) }
+.hw-different td:nth-child(3) { color: var(--danger-text); font-weight: 600 }
+.hw-foot { border-top: 1px solid var(--border); color: var(--muted); padding: 14px 18px; line-height: 1.6 }
+.hw-setup, .hw-history { font-size: 13px }
+.hw-setup ol { list-style: none; counter-reset: step; padding: 0; margin: 0 }
+.hw-setup li { position: relative; counter-increment: step; padding-left: 36px; min-width: 0 }
+.hw-setup li::before { position: absolute; left: 0; top: -2px; content: counter(step); width: 23px; height: 23px; display: grid; place-items: center; border-radius: var(--pill); background: var(--accent-weak); color: var(--accent-600); font-weight: 600 }
+.hw-setup li + li { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 18px }
+.hw-setup li + li::before { top: 16px }
+.hw-setup p { color: var(--muted); margin: 7px 0 10px; line-height: 1.5 }
+.hw-setup .command { margin-bottom: 10px }
+.hw-history details + details { border-top: 1px solid var(--border) }
+.hw-history summary { display: grid; grid-template-columns: 10px 1fr 1fr auto; gap: 12px; align-items: center; padding: 14px 18px; cursor: pointer }
+.hw-history summary:hover, .hw-history details[open] summary { background: var(--surface-2) }
+.hw-history summary::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid; border-bottom: 1.5px solid; transform: rotate(-45deg) }
+.hw-history details[open] summary::before { transform: rotate(45deg) }
+.hw-status-link { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px }
+.hw-status-link:hover { text-decoration: underline }
+@media(max-width:1100px) {
+  .hw-layout { grid-template-columns: minmax(0, 1fr) }
+  .hw-main { display: contents }
+  .hw-history { order: 3 }
+}
+@media(max-width:720px) {
+  .hw-table, .hw-table tbody { display: block }
+  .hw-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  .hw-table { border-top: 0 }
+  .hw-table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 14px 16px; align-items: start; border-top: 1px solid var(--border) }
+  .hw-table tbody tr th, .hw-table tbody td, .hw-table tbody tr:not(:last-child) th { padding: 0; border: none }
+  .hw-table td:nth-child(4) { grid-column: 2; grid-row: 1; text-align: right }
+  .hw-table td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; font-weight: 400 }
+  .hw-history summary { grid-template-columns: 9px 1fr; gap: 6px 10px }
+  .hw-history summary span { grid-column: 2; justify-self: start }
+  .hw-page .page-head .actions .btn { padding: 9px 10px }
+  .hw-setup li { padding-left: 30px }
+  .hw-setup .btn { white-space: normal }
+}

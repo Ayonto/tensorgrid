@@ -103,8 +103,8 @@ export default function Terminal({ id, live, connected }) {
           : live ? 'Waiting for worker output…' : 'No output was recorded.'}</span>}
         {matches.slice(offset, end).map((row, i) => (
           <div key={offset + i} className={'log-row ' + row.stream + (offset + i === focus ? ' source' : '')}>
-            <time title={toDate(row.at).toLocaleString()}>{time.format(toDate(row.at))}</time>
-            <b>{row.stream}</b><span>{row.text}</span>
+            <time className="t" title={toDate(row.at).toLocaleString()}>{time.format(toDate(row.at))}</time>
+            <b className={row.stream === 'stderr' ? 'e' : row.stream === 'worker' ? 'i' : 'g'}>{row.stream}</b><span>{row.text}</span>
           </div>
         ))}
       </div>

@@ -11,6 +11,7 @@ from models import Node, NodeTelemetry, Rental, Transaction, Wallet
 
 REPORT = dict(gpu_util_pct=35, vram_used_gb=1, vram_total_gb=8, gpu_temp_c=42,
               cpu_util_pct=6, ram_used_gb=4, ram_total_gb=16, simulated=False)
+INVENTORY = dict(gpu_name="RTX", cpu_model="CPU", cpu_cores=8, storage_gb=500, python_versions=["3.11"])
 
 
 @pytest.fixture
@@ -20,11 +21,11 @@ def market(make_user, login, db, client):
     wallet = db.query(Wallet).filter_by(user_id=owner).one()
     wallet.balance = 1000
     node = Node(host_id=host, gpu_model="RTX", vram_gb=8, cpu_model="CPU", cpu_cores=8,
-                system_ram_gb=16, hourly_rate=100, agent_api_key="f7-agent")
+                system_ram_gb=16, hourly_rate=100, agent_api_key="f7-agent", python_versions=["3.11"])
     db.add(node)
     db.commit()
     agent = {"X-Agent-Key": "f7-agent"}
-    assert client.post("/agent/heartbeat", headers=agent, json=REPORT).status_code == 200
+    assert client.post("/agent/heartbeat", headers=agent, json={**REPORT, **INVENTORY}).status_code == 200
     return login(owner), login(host), node.id, agent
 
 
@@ -107,6 +108,24 @@ def test_withdrawal_only_spends_unpaid_host_earnings(client, db, market, make_us
     assert result["host_earnings"] == 100 and result["available_earnings"] == 75
     assert client.post("/wallet/withdraw", headers=host, json={"amount": 76}).status_code == 402
     assert client.get("/wallet", headers=host).json()["balance"] == 75
+
+
+def test_marketplace_scores_completed_and_interrupted_sessions_once(client, db, market):
+    owner, _, node_id, agent = market
+    finished = rent(client, market, hours=1)
+    usage(db, finished, 3602, 3599)
+    node_health.mark_offline(db)
+    listing = client.get("/nodes", headers=owner).json()[0]
+    assert listing["host_reliability"] == 100 and listing["host_sessions"] == 1
+    interrupted = rent(client, market, hours=1)
+    usage(db, interrupted, 1900, 1800)
+    node_health.mark_offline(db)
+    node_health.mark_offline(db)
+    client.post("/agent/heartbeat", headers=agent, json={**REPORT, **INVENTORY})
+    listing = client.get("/nodes", headers=owner).json()[0]
+    assert listing["id"] == node_id and listing["host_sessions"] == 2
+    assert listing["host_reliability"] == 50 and listing["interrupted_count"] == 1
+    totals(client, market, 850, 0, 150)
 
 
 def test_five_hour_rental_disconnect_after_three_hours(client, db, market):
@@ -247,11 +266,12 @@ def race(*operations):
 def test_simultaneous_holds_cannot_spend_same_balance(client, db, market):
     owner, host, node, agent = market
     second = Node(host_id=db.get(Node, node).host_id, gpu_model="GPU", cpu_model="CPU", cpu_cores=4,
-                  vram_gb=8, system_ram_gb=16, hourly_rate=100, agent_api_key="second")
+                  vram_gb=8, system_ram_gb=16, hourly_rate=100, agent_api_key="second", python_versions=["3.11"])
     db.add(second)
     db.commit()
     second_id = second.id
-    client.post("/agent/heartbeat", headers={"X-Agent-Key": "second"}, json=REPORT)
+    client.post("/agent/heartbeat", headers={"X-Agent-Key": "second"},
+                json={**REPORT, **INVENTORY, "gpu_name": "GPU", "cpu_cores": 4})
     def book(n):
         return client.post("/rentals", headers=owner, json={"hours": 7, "node_id": n})
     assert race(lambda: book(node), lambda: book(second_id)) == [201, 402]

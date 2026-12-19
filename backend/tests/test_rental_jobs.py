@@ -25,6 +25,8 @@ def test_researcher_can_launch_a_job_on_a_rented_node(client, db, make_user, log
     response = client.post("/agent/heartbeat", headers=agent, json={
         "gpu_util_pct": 5, "vram_used_gb": 1, "vram_total_gb": 24, "gpu_temp_c": 45,
         "cpu_util_pct": 6, "ram_used_gb": 4, "ram_total_gb": 64, "simulated": False,
+        "gpu_name": "RTX 4090", "cpu_model": "Ryzen 9", "cpu_cores": 16,
+        "storage_gb": 1000, "python_versions": ["3.11"],
     })
     assert response.status_code == 200
 

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../../core/api'
 import { bdt, dateTime, toDate } from '../../core/format'
 import { Alert, Confirm, Loading, StatusBadge } from '../../core/ui'
 import { RentalSummary, Results, Telemetry } from './StudioPanels'
+import { useSnapshot } from '../wallet/useSnapshot'
 import Terminal from './Terminal'
 import './studio.css'
 
@@ -45,7 +46,8 @@ function useStudio(id, busy) {
     refresh()
     return () => { closed = true; clearTimeout(timer); clearInterval(clock) }
   }, [id, busy, attempt])
-  return { data, now, error, reload: () => setAttempt(n => n + 1) }
+  const reload = useCallback(() => setAttempt(n => n + 1), [])
+  return { data, now, error, reload }
 }
 
 function RunSpec({ job }) {
@@ -63,46 +65,58 @@ function RunSpec({ job }) {
   )
 }
 
-function Recovery({ id }) {
-  const [info, setInfo] = useState(null)
-  const [error, setError] = useState(null)
+function Recovery({ id, refund, refreshStudio }) {
+  const { data, error, reload } = useSnapshot(['/jobs/' + id + '/recovery'], 30000)
+  const info = data?.[0]
+  useEffect(() => {
+    // A late upload also changes the downloadable files in the finished job.
+    if (info?.checkpoint_id) refreshStudio()
+  }, [info?.checkpoint_id, refreshStudio])
+  const [problem, setProblem] = useState('')
   const [pending, setPending] = useState(false)
   const navigate = useNavigate()
-  useEffect(() => {
-    let active = true
-    api('/jobs/' + id + '/recovery')
-      .then(result => { if (active) setInfo(result) })
-      .catch(e => { if (active) setError(e.message) })
-    return () => { active = false }
-  }, [id])
   async function resume(rental) {
+    if (pending || error || !info?.checkpoint_id) return
     setPending(true)
+    setProblem('')
     try {
       const params = new URLSearchParams({ rental_id: rental, checkpoint_id: info.checkpoint_id })
       const child = await api('/jobs/' + id + '/resume?' + params, { method: 'POST' })
       navigate('/jobs/' + child.id)
     } catch (e) {
-      setError(e.message)
+      setProblem(e.message)
       setPending(false)
+      reload()
     }
   }
-  return <section className="panel">
-    <h3>Session recovery</h3>
-    {error && <Alert>{error}</Alert>}
-    {!info && !error && <p>Checking Google Drive for checkpoints...</p>}
-    {info?.replacement_id && <Link to={'/jobs/' + info.replacement_id}>
-      Replacement job #{info.replacement_id} ({info.status})
-    </Link>}
-    {info?.checkpoint === null && <p>No saved checkpoint is available in Google Drive.</p>}
-    {info?.checkpoint && <>
-      <p>Latest saved checkpoint <code>{info.checkpoint}</code></p>
-      <p>Recovery depends on a valid checkpoint and a training script that loads
-        <code> TG_RESUME_CHECKPOINT</code>. Otherwise training may start over.
-        Your selected rental continues billing at its current rate.</p>
-      {info.rentals.map(r => <button key={r.id} className="btn btn-primary" disabled={pending}
-        onClick={() => resume(r.id)}>Resume on {r.gpu_model} (rental #{r.id})</button>)}
-      {!info.rentals.length && <Link to="/marketplace">Rent another compatible node to resume</Link>}
-    </>}
+  return <section className="panel studio-recovery">
+    <div className="panel-head">
+      <h3>Session recovery</h3>
+      <button className="btn btn-sm btn-outline" disabled={pending} onClick={() => { setProblem(''); reload() }}>Refresh</button>
+    </div>
+    <div className="panel-body" aria-live="polite">
+      {refund > 0 && <p><strong>{bdt(refund)} refunded</strong> to your <Link className="btn-link" to="/wallet">wallet</Link> for unused rental time.</p>}
+      <Alert>{error || problem}</Alert>
+      {!info && !error && <p>Checking Google Drive for checkpoints…</p>}
+      {info?.replacement_id && <div className="between wrap">
+        <Link className="btn-link" to={'/jobs/' + info.replacement_id}>Replacement job #{info.replacement_id}</Link>
+        <StatusBadge status={info.status} />
+      </div>}
+      {info?.checkpoint === null && <p>No usable checkpoint was found in Google Drive. This page checks again if the worker reconnects and finishes uploading.</p>}
+      {info?.checkpoint && <>
+        <div className="between wrap"><b>Latest checkpoint in Google Drive</b><small>{dateTime(info.saved_at)}</small></div>
+        <code>{info.checkpoint}</code>
+        <p>Your script must load <code>TG_RESUME_CHECKPOINT</code> and support this checkpoint format.
+          Otherwise training may restart from the beginning. Your selected rental continues billing at its locked rate.</p>
+        {info.rentals.map(r => <div className="between wrap recovery-option" key={r.id}>
+          <div><b>{r.gpu_model} · Rental #{r.id}</b><br />
+            <small>{bdt(r.locked_rate)}/hr · Ends {dateTime(r.ends_at)}</small></div>
+          <button className="btn btn-primary" disabled={pending || !!error}
+            onClick={() => resume(r.id)}>Resume on this node</button>
+        </div>)}
+        {!info.rentals.length && <Link className="btn-link" to="/marketplace">Rent another compatible node to resume</Link>}
+      </>}
+    </div>
   </section>
 }
 
@@ -124,7 +138,7 @@ function Job({ id }) {
   const canExtend = live && remaining > 0 && !job.stop_requested && !error
   const validHours = /^[1-9]\d*$/.test(hours) && Number.isSafeInteger(Number(hours))
   const stopLabel = job.status === 'queued' ? 'Cancel job' : 'Stop job'
-  const confirmLabel = action === 'delete' ? 'Delete draft' : stopLabel
+  const confirmLabel = action === 'delete' ? 'Delete draft' : action === 'remove' ? 'Cancel job' : 'Stop job'
 
   const act = async (kind) => {
     setBusy(true)
@@ -137,6 +151,8 @@ function Job({ id }) {
         })
         window.dispatchEvent(new Event('tg:escrow'))
         setNotice('Rental extended until ' + dateTime(updated.ends_at) + '.')
+      } else if (kind === 'remove') {
+        await api('/jobs/queues/' + rental.id + '/jobs/' + id, { method: 'DELETE' })
       } else if (kind === 'delete') {
         await api('/jobs/' + id, { method: 'DELETE' })
         navigate('/jobs', { replace: true })
@@ -161,13 +177,15 @@ function Job({ id }) {
           <p>{[job.node_gpu_model, job.rental_id && 'Rental #' + job.rental_id, dateTime(job.created_at)].filter(Boolean).join(' · ')}</p>
         </div>
         <div className="actions">
+          {rental && (live || draft || job.status === 'interrupted') &&
+            <Link className="btn btn-outline" to={'/jobs/queue?rental_id=' + rental.id}>View queue</Link>}
           {draft && <>
             <button className="btn btn-outline" disabled={busy} onClick={() => setAction('delete')}>Delete draft</button>
             <button className="btn btn-primary" disabled={busy} onClick={() => act('launch')}>Launch job</button>
           </>}
           {live && <>
             <button className="btn btn-outline" disabled={busy || !canExtend} onClick={() => { setHours('1'); setAction('extend') }}>Extend rental</button>
-            <button className="btn btn-danger" disabled={busy || job.stop_requested} onClick={() => setAction('stop')}>
+            <button className="btn btn-danger" disabled={busy || job.stop_requested} onClick={() => setAction(job.status === 'queued' ? 'remove' : 'stop')}>
               {job.stop_requested ? 'Stopping…' : stopLabel}
             </button>
           </>}
@@ -183,7 +201,9 @@ function Job({ id }) {
       <div className="studio-command"><span className="badge accent">Run</span>
         <code>{job.entry_command} {job.arguments}</code><small>Python {job.python_version}</small>
       </div>
-      {job.status === 'interrupted' && <Recovery key={id} id={id} />}
+      {job.status === 'interrupted' && (job.started_at
+        ? <Recovery key={id} id={id} refund={rental?.refund} refreshStudio={reload} />
+        : <Alert kind="warn">The rental ended before this job could start.</Alert>)}
       {draft ? <RunSpec job={job} /> : <>
         <RentalSummary data={data} now={now} remaining={remaining} live={live} />
         <div className="jobs-grid">
@@ -208,9 +228,11 @@ function Job({ id }) {
           <div className="between"><span>Additional escrow</span><b>{bdt(Number(hours) * rental.locked_rate)}</b></div>
           : <Alert>Enter a positive whole number of hours.</Alert>}
       </Confirm>}
-      {(action === 'delete' || action === 'stop') && <Confirm title={confirmLabel + '?'} confirmLabel={confirmLabel}
+      {['delete', 'stop', 'remove'].includes(action) && <Confirm title={confirmLabel + '?'} confirmLabel={confirmLabel}
         danger busy={busy} onCancel={() => setAction(null)} onConfirm={() => act(action)}>
-        <p>{draft ? 'This removes the saved run specification.' : 'The worker will save available outputs and checkpoints to Drive. Your rental stays active.'}</p>
+        <p>{draft ? 'This removes the saved run specification.' : action === 'remove'
+          ? 'This removes the job from the queue. Your rental stays active.'
+          : 'The worker will save available outputs and checkpoints to Drive. Your rental stays active.'}</p>
       </Confirm>}
     </div>
   )

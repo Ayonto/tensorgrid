@@ -14,13 +14,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import job_queue
 import node_health
-from billing import lock_node, settle_if_due
+from billing import lock_node, settle, settle_if_due
 from database import get_db
 from deps import get_agent_node, get_current_user, require_host
-from job_execution import finish, latest_report, time_left, worker_problem
+from job_execution import CONTACT_TIMEOUT, finish, latest_report, time_left, worker_problem
 from models import Job, JobLog, JobRun, Node, NodeTelemetry, Rental, User
 from schemas import HeartbeatIn, JobFinishIn, LogChunk
+from verification import INVENTORY_FIELDS, verify_report
 
 router = APIRouter(tags=["F5 · Worker Agent & Telemetry"])
 
@@ -43,6 +45,7 @@ def _node_out(db: Session, node: Node) -> dict:
     return {
         "id": node.id, "gpu_model": node.gpu_model, "vram_gb": node.vram_gb,
         "system_ram_gb": node.system_ram_gb, "status": node.status,
+        "verification_status": node.verification_status,
         "temperature_limit_c": node.temperature_limit_c, "cuda_version": node.cuda_version,
         "driver_version": node.driver_version, "agent_api_key": node.agent_api_key,
         "last_report_at": latest.reported_at if latest else None, "latest": _sample(latest),
@@ -57,14 +60,18 @@ def _timing() -> dict:
 # ─────────────── worker agent (X-Agent-Key) ───────────────
 @router.post("/agent/heartbeat", summary="[worker agent] Report hardware usage; returns the node's state")
 def heartbeat(payload: HeartbeatIn, db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
+    key = node.agent_api_key
     node = lock_node(db, node.id)
+    if node.status == "removed" or node.agent_api_key != key:
+        raise HTTPException(401, "Unknown or revoked agent API key.")
     now = datetime.utcnow()
     # Check the previous report before accepting a reconnect or pruning history.
     active = db.query(Rental).filter_by(node_id=node.id, status="active").with_for_update().all()
     for rental in active:
         settle_if_due(db, rental, node, now, invalid_report=payload.simulated)
+    check = verify_report(db, node, payload)
     db.add(NodeTelemetry(node_id=node.id, reported_at=now, **payload.model_dump(
-        exclude={"cuda_version", "driver_version"})))
+        exclude={"cuda_version", "driver_version"} | INVENTORY_FIELDS)))
     if payload.cuda_version:
         node.cuda_version = payload.cuda_version
     if payload.driver_version:
@@ -72,31 +79,40 @@ def heartbeat(payload: HeartbeatIn, db: Session = Depends(get_db), node: Node = 
     node.status = node_health.state_from_report(db, node, payload.gpu_temp_c)
     node_health.prune(db, node.id, now)
     db.commit()
-    return {"node_id": node.id, "status": node.status, "temperature_limit_c": node.temperature_limit_c,
+    return {"node_id": node.id, "status": node.status, "verification_status": check.status,
+            "mismatched_fields": check.mismatched_fields, "temperature_limit_c": node.temperature_limit_c,
             "vram_gb": node.vram_gb, **_timing()}
 
 
 @router.get("/agent/jobs/next", summary="[worker agent] Take the next job queued on this node")
 def next_job(protocol: int = 1, db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
     # Older agents cannot honor cancellation, deadlines or the selected environment.
-    if protocol < 2 or worker_problem(db, node, datetime.utcnow(), node_health.offline_after()):
+    if protocol < 2:
         return {"job": None}
-    if db.query(JobRun).filter_by(active_node_id=node.id).first():
+    # Serialize dispatch with reordering, pausing, finishes and settlement.
+    node = lock_node(db, node.id)
+    if worker_problem(db, node, datetime.utcnow(), node_health.offline_after()):
         return {"job": None}
-    row = (db.query(Job, Rental).join(Rental, Rental.id == Job.rental_id)
-           .filter(Rental.node_id == node.id, Rental.status == "active", Rental.ends_at > datetime.utcnow(),
-                   Rental.renter_id == Job.user_id, Job.status == "queued")
-           .order_by(Job.created_at.asc(), Job.id.asc()).with_for_update().first())
+    rental = (db.query(Rental).filter_by(node_id=node.id, status="active")
+              .filter(Rental.ends_at > datetime.utcnow()).with_for_update().first())
+    if not rental or db.query(JobRun).filter_by(active_node_id=node.id).with_for_update().first():
+        return {"job": None}
+    options = job_queue.settings(db, rental.id, lock=True)
+    if options and options.paused:
+        return {"job": None}
+    row = job_queue.ordered(db, rental, lock=True).first()
     if not row:
         return {"job": None}
-    job, rental = row
+    job, _ = row
     now = datetime.utcnow()
-    if not time_left(rental, now):
+    seconds = time_left(rental, now)
+    if not seconds or (options and seconds < 60 * options.min_remaining_minutes):
         return {"job": None}
     if job.python_version not in node.python_versions or not job.workspace_drive_folder:
         run = JobRun(job_id=job.id)
         db.add(run)
         finish(job, run, "failed", now, "The workspace or requested Python version is unavailable.")
+        job_queue.pause_after_failure(db, job)
         db.commit()
         return {"job": None}
     # Conditional update covers SQLite. The unique active node also protects concurrent claimers.
@@ -128,11 +144,17 @@ def _assignment(db, node, job_id):
 
 @router.post("/agent/jobs/{job_id}/control", summary="Renew worker contact and read stop requests and extensions")
 def control(job_id: int, db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
+    node = lock_node(db, node.id)
     job, rental, run = _assignment(db, node, job_id)
     now = datetime.utcnow()
+    if (job.status == "running" and run.active_node_id == node.id and time_left(rental, now)
+            and now - run.last_contact > CONTACT_TIMEOUT):
+        # A late control poll must not erase a timeout before the watcher sees it.
+        settle_if_due(db, rental, node, now)
     remaining = time_left(rental, now)
     action = None
     if job.status != "running" or run.active_node_id != node.id:
+        db.commit()
         return {"action": "interrupted", "remaining_seconds": 0}
     report = latest_report(db, node.id)
     if run.stop_requested:
@@ -163,11 +185,19 @@ def append_log(job_id: int, payload: LogChunk, db: Session = Depends(get_db),
 @router.post("/agent/jobs/{job_id}/finish", summary="Acknowledge process exit and result synchronization")
 def finish_job(job_id: int, payload: JobFinishIn, db: Session = Depends(get_db),
                node: Node = Depends(get_agent_node)):
-    job, _, run = _assignment(db, node, job_id)
+    node = lock_node(db, node.id)
+    job, rental, run = _assignment(db, node, job_id)
+    now = datetime.utcnow()
+    if job.status == "running" and run.active_node_id == node.id:
+        settle_if_due(db, rental, node, now)
+        if payload.status == "interrupted" and rental.status == "active" and rental.escrow_txn_id:
+            settle(db, rental, node, "interrupted", now)
     if job.status == "running":
         if payload.status == "completed" and payload.exit_code != 0:
             raise HTTPException(422, "Completion requires a successful process exit.")
-        finish(job, run, payload.status, datetime.utcnow(), payload.message, payload.exit_code)
+        finish(job, run, payload.status, now, payload.message, payload.exit_code)
+        if payload.status == "failed" and time_left(rental, now):
+            job_queue.pause_after_failure(db, job)
     elif run.active_node_id == node.id:
         run.active_node_id = None
     db.commit()

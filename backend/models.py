@@ -156,6 +156,14 @@ class Node(Base):
     host = relationship("User", back_populates="nodes", foreign_keys=[host_id])
     booking_policy = relationship("NodeBookingPolicy", uselist=False, lazy="selectin",
                                   cascade="all, delete-orphan")
+    verification = relationship(
+        "NodeVerification", uselist=False, lazy="selectin", viewonly=True,
+        primaryjoin="and_(Node.id == NodeVerification.node_id, NodeVerification.current == True)",
+    )
+
+    @property
+    def verification_status(self):
+        return self.verification.status if self.verification else "pending"
 
     @property
     def auto_accept(self):
@@ -168,6 +176,22 @@ class Node(Base):
                 self.booking_policy = NodeBookingPolicy(auto_accept=False)
         else:
             self.booking_policy.auto_accept = enabled
+
+
+class NodeVerification(Base):
+    """One snapshot per change or explicit check. Previous rows have a NULL current marker."""
+    __tablename__ = "node_verifications"
+    __table_args__ = (UniqueConstraint("node_id", "current"),)
+
+    id = Column(Integer, primary_key=True)
+    node_id = Column(Integer, ForeignKey("nodes.id"), nullable=False)
+    current = Column(Boolean, nullable=True)
+    checked_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    status = Column(String(12), nullable=False)
+    reason = Column(String(32), nullable=False)
+    registered = Column(JSON, nullable=False)
+    detected = Column(JSON, nullable=True)
+    mismatched_fields = Column(JSON, nullable=False)
 
 
 class NodeBookingPolicy(Base):
@@ -206,7 +230,7 @@ class RentalNotice(Base):
     id = Column(Integer, primary_key=True)
     rental_id = Column(Integer, ForeignKey("rentals.id"), nullable=False)
     recipient_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    event = Column(String(20), nullable=False)  # requested | confirmed | declined | cancelled
+    event = Column(String(20), nullable=False)  # requested | confirmed | declined | cancelled | queue_ended
     hours = Column(Integer, nullable=False)  # preserve original terms after extensions
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     read_at = Column(DateTime, nullable=True)
@@ -233,6 +257,27 @@ class Job(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     started_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)
+
+
+class RentalQueue(Base):
+    """One control panel per rental. Missing rows use automatic FIFO dispatch."""
+    __tablename__ = "rental_queues"
+
+    rental_id = Column(Integer, ForeignKey("rentals.id"), primary_key=True, autoincrement=False)
+    paused = Column(Boolean, nullable=False, default=False)
+    pause_on_failure = Column(Boolean, nullable=False, default=False)
+    paused_by_job_id = Column(Integer, ForeignKey("jobs.id"))
+    min_remaining_minutes = Column(Integer, nullable=False, default=0)
+    unstarted_count = Column(Integer, nullable=False, default=0)
+
+
+class QueueEntry(Base):
+    """Job.status determines membership. Older jobs without entries keep their original FIFO order."""
+    __tablename__ = "job_queue_entries"
+
+    job_id = Column(Integer, ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    submitted_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    sort_rank = Column(Integer, nullable=False)
 
 
 class JobRun(Base):

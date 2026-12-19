@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { toDate } from '../../core/format'
-import { Alert, CopyButton, Empty, Loading, StatusBadge } from '../../core/ui'
+import { Alert, CopyButton, Empty, Loading, StatusBadge, VerificationBadge } from '../../core/ui'
 import { useFetch } from '../../core/useFetch'
 import LineChart from './LineChart'
 
@@ -44,7 +44,7 @@ function NodeTile({ node, on, onPick, now }) {
   const t = node.latest
   return (
     <button type="button" className={`node-tile${on ? ' on' : ''}`} onClick={onPick}>
-      <div className="between"><b>{node.gpu_model}</b><StatusBadge status={node.status} /></div>
+      <div className="between"><b>{node.gpu_model}</b><StatusBadge status={node.status === 'online' ? 'reporting' : node.status} /></div>
       <div className="node-tile-stats">
         <span><small>GPU</small>{t ? `${Math.round(t.gpu_util_pct)}%` : '—'}</span>
         <span><small>Temp</small>{t ? `${Math.round(t.gpu_temp_c)}°C` : '—'}</span>
@@ -63,7 +63,7 @@ function Current({ node, now }) {
         <h3>Current values</h3>
         <div className="actions row gap-sm" style={{ alignItems: 'center' }}>
           {t?.simulated && <span className="badge info">Simulated</span>}
-          <StatusBadge status={node.status} />
+          <StatusBadge status={node.status === 'online' ? 'reporting' : node.status} />
         </div>
       </div>
       <div className="panel-body stack">
@@ -129,7 +129,7 @@ export default function Telemetry() {
   const to = new Date(now)
   const from = new Date(now - minutes * 60000)
   const chart = { from, to, gapMs: offlineAfter * 1000 }
-  const command = node?.agent_api_key ? `python agent.py --key ${node.agent_api_key} --api ${window.location.origin}/api` : ''
+  const command = node?.agent_api_key ? `python agent.py --prompt-key --api ${window.location.origin}/api` : ''
 
   return (
     <>
@@ -174,15 +174,19 @@ export default function Telemetry() {
               <Current node={node} now={now} />
               <div className="card stack">
                 <div className="section-title" style={{ margin: 0 }}>Worker agent</div>
-                <div className="between"><span className="muted" style={{ fontSize: 13 }}>Node key</span><AgentKey value={node.agent_api_key} /></div>
+                <div className="between wrap">
+                  <Link className="btn-link" to={`/host/nodes/${node.id}/verification`}>Hardware verification</Link>
+                  <VerificationBadge status={node.verification_status} />
+                </div>
+                <div className="between wrap"><span className="muted" style={{ fontSize: 13 }}>Node key</span><AgentKey value={node.agent_api_key} /></div>
                 <div>
-                  <div className="help" style={{ margin: '0 0 6px' }}>On the machine with this GPU, from the agent folder:</div>
+                  <div className="help" style={{ margin: '0 0 6px' }}>Run in the extracted agent folder and paste your node key at the prompt.</div>
                   <div className="command"><code>{command}</code><CopyButton text={command} /></div>
                 </div>
               </div>
               <div className="card stack" style={{ gap: 10, fontSize: 13 }}>
                 <div className="section-title" style={{ margin: 0 }}>Node states</div>
-                <div className="row gap-sm"><StatusBadge status="online" /><span className="muted">Reporting and free to rent.</span></div>
+                <div className="row gap-sm"><StatusBadge status="reporting" /><span className="muted">Reporting. Rentals also require verified hardware and an open listing.</span></div>
                 <div className="row gap-sm"><StatusBadge status="busy" /><span className="muted">Reporting, with an active rental.</span></div>
                 <div className="row gap-sm"><StatusBadge status="throttled" />
                   <span className="muted">GPU at or above {node.temperature_limit_c ? `${node.temperature_limit_c}°C` : 'your temperature limit'}; takes no new jobs.</span></div>

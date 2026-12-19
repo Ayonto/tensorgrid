@@ -50,7 +50,7 @@ function MyRentals() {
       {data && !rows.length && (rentals.length
         ? <Empty title="No matching rentals">Choose a different status to see other reservations.</Empty>
         : <Empty title="No rentals yet">Choose an available GPU in the marketplace to reserve time.</Empty>)}
-      {!!rows.length && <table className="table finance-table rentals-table">
+      {!!rows.length && <table className="table stack-table finance-table rentals-table">
         <thead><tr><th>Node / Host</th><th>Hours</th><th>Rate (locked)</th><th>Status</th><th>Used · cost</th><th aria-label="Actions" /></tr></thead>
         <tbody>{rows.map(r => {
           const hold = holds.find(h => h.id === r.id && h.status === r.status)
@@ -67,7 +67,7 @@ function MyRentals() {
             <td data-label="Status"><div><StatusBadge status={r.status} />{hold && <Remaining hold={hold} />}</div></td>
             <td data-label="Used · cost"><div><Usage rental={r} hold={hold} /></div></td>
             <td className="right-align row-actions">
-              {hold ? <HoldActions hold={hold} /> : open ? <small className="muted">Updating…</small> :
+              {hold ? <HoldActions hold={hold} showQueue /> : open ? <small className="muted">Updating…</small> :
                 job ? <Link className="btn btn-ghost btn-sm" to={'/jobs/' + job.id}>Results</Link> :
                 <Link className="btn btn-ghost btn-sm" to={'/wallet/transactions?rental=' + r.id}>View billing</Link>}
             </td>

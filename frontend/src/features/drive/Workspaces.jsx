@@ -65,7 +65,7 @@ function Files({ ws, onMark, busy }) {
         <Empty title="This folder is empty">Add your training script and config to the folder in Google Drive, then refresh.</Empty>
       ) : (
         <div className="table-wrap" style={{ maxHeight: 420, overflowY: 'auto' }}>
-          <table className="table">
+          <table className="table stack-table">
             <thead><tr><th>Path</th><th>Size</th><th>Modified</th><th style={{ textAlign: 'right' }}>Use as</th></tr></thead>
             <tbody>
               {ws.files.map((f) => {
@@ -73,15 +73,15 @@ function Files({ ws, onMark, busy }) {
                 const config = ws.config?.file_id === f.id
                 return (
                   <tr key={f.id}>
-                    <td>
+                    <td className="row-title">
                       <span className="path">{f.path}</span>
                       {script && <span className="badge accent" style={{ marginLeft: 8 }}>Training script</span>}
                       {config && <span className="badge info" style={{ marginLeft: 8 }}>Config</span>}
                       {!f.copyable && <span className="badge" style={{ marginLeft: 8 }} title="Google Docs, Sheets and Slides are not copied to the node">Not copied</span>}
                     </td>
-                    <td className="num muted">{fileSize(f.size)}</td>
-                    <td className="muted" style={{ whiteSpace: 'nowrap' }}>{timeAgo(f.modified_at)}</td>
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <td className="num muted" data-label="Size">{fileSize(f.size)}</td>
+                    <td className="muted" data-label="Modified">{timeAgo(f.modified_at)}</td>
+                    <td className="row-actions" data-label="Use as">
                       {isScript(f) && (
                         <button className="btn btn-ghost btn-sm" disabled={busy}
                           onClick={() => onMark({ script_file_id: script ? null : f.id })}>{script ? 'Unmark' : 'Script'}</button>

@@ -1,8 +1,7 @@
 /* Mehedi's F7 and F11 boards share the application palette, typography and controls. */
-.finance { --faint: #727b8d; font-variant-numeric: tabular-nums }
-.finance .page-head .actions { flex-wrap: wrap }
+.finance { font-variant-numeric: tabular-nums }
 .finance .panel { overflow: hidden }
-.finance .breadcrumb a:hover, .quick-actions a:not(.btn):hover { color: var(--accent-600) }
+.quick-actions a:not(.btn):hover { color: var(--accent-600) }
 .finance-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(305px, calc((100% - 32px) / 3));
@@ -11,10 +10,6 @@
 }
 .finance-grid.price-layout { grid-template-columns: minmax(285px, calc((100% - 32px) / 3)) minmax(0, 1fr) }
 .finance-grid > *, .finance .input-group input { min-width: 0 }
-.finance .input-group:focus-within, .stepper:focus-within, .finance .search:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-weak);
-}
 .finance .empty-note { line-height: 1.6; overflow-wrap: anywhere }
 .finance .empty-note .badge { flex: none }
 .finance .help { color: var(--muted) }
@@ -25,11 +20,6 @@
 .finance-summary .total b { font-size: 16px }
 .finance-summary .center-note { text-align: center }
 .finance .badge { white-space: nowrap }
-.finance .chip.on { font-weight: 600 }
-.finance .badge.ok { color: #08794f }
-.finance .badge.busy { color: #935305 }
-.finance .badge.info { color: #185ead }
-.finance .badge.off { color: #596276 }
 .finance .between, .finance .t-main { overflow-wrap: anywhere }
 .finance .filterbar { row-gap: 8px }
 .finance .search { margin-left: auto }
@@ -42,7 +32,7 @@
 .finance-table td.num { white-space: nowrap }
 .finance .finance-main { overflow-wrap: anywhere }
 .finance-table .finance-main .t-main small { display: inline; font-weight: 400 }
-.finance .credit { color: #068454; font-weight: 500 }
+.finance .credit { color: var(--success-text); font-weight: 500 }
 .activity-table td:first-child { white-space: nowrap }
 .activity-table .finance-main { width: 38% }
 .activity-table .finance-main small { font-family: var(--mono); font-size: 11px }
@@ -53,7 +43,6 @@
   flex-direction: column;
   justify-content: center;
   overflow-wrap: anywhere;
-  background: linear-gradient(135deg, #6654ed 0%, #8171fc 55%, #a99bff 100%);
 }
 .balance-label { font-size: 13px; font-weight: 500 }
 .balance-amount { font-size: clamp(32px, 3.2vw, 40px); font-weight: 700; letter-spacing: -.03em; margin: 6px 0 2px }
@@ -70,7 +59,7 @@
 .wallet-hold { display: grid; grid-template-columns: 1fr 1fr 1fr auto; align-items: center; gap: 12px; padding: 14px 18px; font-size: 13px }
 .wallet-hold + .wallet-hold { border-top: 1px solid var(--border) }
 .hold-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end }
-.time-warning { font-weight: 600; color: #995000 }
+.time-warning { font-weight: 600; color: var(--warn-text) }
 .wallet-test-card { font-size: 13px; margin-top: 16px }
 .wallet-test-card summary { cursor: pointer; font-weight: 500; color: var(--accent-600) }
 .wallet-test-card p { margin: 6px 0 0; font-size: 12px; color: var(--muted) }
@@ -103,14 +92,6 @@
   .finance-grid { grid-template-columns: minmax(0, 1fr) }
   .wallet-balance { min-height: 206px }
   .finance .search { margin-left: 0 }
-  .finance .finance-table, .finance .finance-table tbody { display: block }
-  .finance-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
-  .finance-table tr { display: grid; grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 8px }
-  .finance-table tr + tr { border-top: 1px solid var(--border) }
-  .finance .finance-table td { border: 0; display: flex; gap: 12px; justify-content: space-between; padding: 0; align-items: center; text-align: right }
-  .finance .finance-table .finance-main { width: auto; display: block; order: -1; text-align: left; margin-bottom: 3px }
-  .finance-table td[data-label]::before { content: attr(data-label); color: var(--muted); font: 12px Inter, system-ui, sans-serif }
-  .finance .finance-table .row-actions { justify-content: flex-end; margin-top: 4px }
   .finance .page-head .actions { margin-left: 0 }
 }
 @media (max-width: 560px) {

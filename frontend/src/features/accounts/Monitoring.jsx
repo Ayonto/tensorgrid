@@ -8,10 +8,12 @@ import { Alert, Empty, Loading, StatusBadge } from '../../core/ui'
 
 function Table({ rows, columns }) {
   if (!rows.length) return <Empty title="No matching records" />
-  return <div className="table-wrap"><table className="table">
+  return <div className="table-wrap"><table className="table stack-table">
     <thead><tr>{Object.keys(columns).map(title => <th key={title}>{title}</th>)}</tr></thead>
-    <tbody>{rows.map(row => <tr key={row.id}>{Object.entries(columns).map(([title, render]) =>
-      <td key={title}>{render(row) ?? '-'}</td>)}</tr>)}</tbody>
+    <tbody>{rows.map(row => <tr key={row.id}>{Object.entries(columns).map(([title, render], index) =>
+      <td key={title} data-label={index ? title : undefined} className={index ? undefined : 'row-title t-main'}>
+        {render(row) ?? '—'}
+      </td>)}</tr>)}</tbody>
   </table></div>
 }
 
@@ -34,21 +36,25 @@ export function Overview() {
     ['Pending host requests', data.pending_host_requests, 'access'],
     ['Open complaints', data.open_complaints, 'complaints'],
   ]
-  return <div className="stack">
-    <div className="page-head"><h1>Platform overview</h1>
-      <button className="btn btn-outline" onClick={() => { reload(); audit.reload() }}>Refresh</button></div>
-    <div className="grid cols-3">{cards.map(([label, count, path, note]) =>
-      <Link className="card" key={label} to={'/admin/' + path}>
-        <strong>{label}</strong><h2 className="num">{count}</h2><span className="muted">{note}</span>
+  return <>
+    <div className="page-head">
+      <h1>Platform overview</h1>
+      <div className="actions"><button className="btn btn-outline" onClick={() => { reload(); audit.reload() }}>Refresh</button></div>
+    </div>
+    <div className="grid summary-grid admin-stats">{cards.map(([label, count, path, note]) =>
+      <Link className="kpi" key={label} to={'/admin/' + path}>
+        <div className="label">{label}</div><div className="val">{count}</div>
+        {note && <div className="delta muted">{note}</div>}
       </Link>)}</div>
-    <section className="card"><h2>Recent admin activity</h2>
+    <section className="panel">
+      <div className="panel-head"><h3>Recent admin activity</h3></div>
       <Alert>{audit.error}</Alert>
       {audit.data && <Table rows={audit.data} columns={{
         Time: r => dateTime(r.created_at), Admin: r => person(r.admin_id, 'Admin'),
         Action: r => r.action, Target: r => r.resource + ' #' + r.target_id,
       }} />}
     </section>
-  </div>
+  </>
 }
 
 export function UserDetails() {
@@ -62,16 +68,23 @@ function History({ id }) {
   const { actionsFor, feedback } = useUserActions(reload)
   const ledger = useFetch(path + '/transactions')
   if (!data) return error ? <Alert>{error}</Alert> : <Loading />
-  return <div className="stack">
-    <Link className="btn-link" to="/admin/access?tab=users">Back to user management</Link>
-    <section className="card"><h1>{data.user.full_name} #{id}</h1>
-      <p>{data.user.email} <StatusBadge status={data.user.status} /></p>
-      <div className="row wrap">{actionsFor(data.user)}</div>
-      {feedback}
-      <strong>{bdt(data.wallet.balance)} available / {bdt(data.wallet.reserved)} reserved</strong>
+  return <>
+    <div className="breadcrumb"><Link className="btn-link" to="/admin/access?tab=users">Users</Link> / #{id}</div>
+    <div className="page-head">
+      <div><h1>{data.user.full_name} <StatusBadge status={data.user.status} /></h1><p>{data.user.email}</p></div>
+      <div className="actions">{actionsFor(data.user)}</div>
+    </div>
+    {feedback}
+    <div className="grid cols-2 admin-stats">
+      <div className="kpi"><div className="label">Available balance</div><div className="val">{bdt(data.wallet.balance)}</div></div>
+      <div className="kpi"><div className="label">Reserved in escrow</div><div className="val">{bdt(data.wallet.reserved)}</div></div>
+    </div>
+    <section className="panel">
+      <div className="panel-head"><h3>Jobs</h3></div>
+      <Table rows={data.jobs} columns={jobs} />
     </section>
-    <section className="card"><h2>Jobs</h2><Table rows={data.jobs} columns={jobs} /></section>
-    <section className="card"><h2>Transaction history</h2>
+    <section className="panel ledger">
+      <div className="panel-head"><h3>Transaction history</h3></div>
       <Alert>{ledger.error}</Alert>
       {ledger.loading && <Loading />}
       {ledger.data && <Table rows={ledger.data} columns={{
@@ -79,7 +92,7 @@ function History({ id }) {
         Amount: r => bdt(r.amount), Balance: r => bdt(r.balance_after), Status: status, Reference: r => r.reference,
       }} />}
     </section>
-  </div>
+  </>
 }
 
 export function Monitor({ label }) {
@@ -108,34 +121,42 @@ export function Monitor({ label }) {
       Python {r.python_versions.join(', ')}</details>,
     'Hourly rate': r => bdt(r.hourly_rate), Sessions: r => r.sessions_count,
   }
-  return <div className="stack">
-    <div className="page-head"><h1>{label}</h1><button className="btn btn-outline" onClick={reload}>Refresh</button></div>
-    <div className="filterbar">
-      <label className="search"><input placeholder={'Search ' + label.toLowerCase()} value={search} onChange={e => setSearch(e.target.value)} /></label>
-      <select aria-label="Status" value={filter} onChange={e => setFilter(e.target.value)}>
-        <option value="">All statuses</option>
-        {[...new Set([...(reports ? ['open', 'resolved'] : []), ...(data || []).map(r => r.status)])]
-          .map(s => <option key={s}>{s}</option>)}
-      </select>
+  return <>
+    <div className="page-head">
+      <h1>{label}</h1>
+      <div className="actions monitor-actions">
+        <label className="search"><input type="search" aria-label={'Search ' + label.toLowerCase()}
+          placeholder={'Search ' + label.toLowerCase()} value={search} onChange={e => setSearch(e.target.value)} /></label>
+        <select className="select" aria-label="Status" value={filter} onChange={e => setFilter(e.target.value)}>
+          <option value="">All statuses</option>
+          {[...new Set([...(reports ? ['open', 'resolved'] : []), ...(data || []).map(r => r.status)])]
+            .map(s => <option key={s} value={s}>{s[0].toUpperCase() + s.slice(1).replaceAll('_', ' ')}</option>)}
+        </select>
+        <button className="btn btn-outline" onClick={reload}>Refresh</button>
+      </div>
     </div>
     <Alert>{error || problem}</Alert>
     {!data && !error && <Loading />}
     {data && (reports ? <Cases rows={rows} resolve={resolve} busy={busy} /> :
-      <section className="card"><Table columns={columns} rows={rows} /></section>)}
-  </div>
+      <section className="panel"><Table columns={columns} rows={rows} /></section>)}
+  </>
 }
 
 function Cases({ rows, resolve, busy }) {
-  if (!rows.length) return <Empty title="No matching complaints" />
-  return rows.map(r => <article className="card stack" key={r.id} style={{ overflowWrap: 'anywhere' }}>
-    <div className="between"><strong>#{r.id} {r.subject}</strong>{status(r)}</div>
-    <div>{r.type} / {dateTime(r.created_at)} {resolve && person(r.from_user_id, 'Reporter')}</div>
-    {r.about_node_id && <span>Node #{r.about_node_id}</span>}
-    {r.about_user_id && <span>Reported user #{r.about_user_id}</span>}
-    <div style={{ whiteSpace: 'pre-wrap' }}>{r.body}</div>
-    {r.resolved_at ? <small>Resolved {dateTime(r.resolved_at)}</small> :
-      resolve && <button className="btn btn-primary" disabled={busy} onClick={() => resolve(r.id)}>Mark resolved</button>}
-  </article>)
+  if (!rows.length) return <div className="panel"><Empty title="No matching complaints" /></div>
+  return <div className="stack">{rows.map(r => <article className="panel complaint" key={r.id}>
+    <div className="panel-head"><h3>#{r.id} {r.subject}</h3><div className="actions">{status(r)}</div></div>
+    <div className="panel-body stack">
+      <small className="muted">{r.type} · {dateTime(r.created_at)}
+        {resolve && <> · {person(r.from_user_id, 'Reporter')}</>}
+        {r.about_node_id && <> · Node #{r.about_node_id}</>}
+        {r.about_user_id && <> · User #{r.about_user_id}</>}
+      </small>
+      {r.body && <div style={{ whiteSpace: 'pre-wrap' }}>{r.body}</div>}
+      {r.resolved_at ? <small className="muted">Resolved {dateTime(r.resolved_at)}</small> :
+        resolve && <div><button className="btn btn-primary btn-sm" disabled={busy} onClick={() => resolve(r.id)}>Mark resolved</button></div>}
+    </div>
+  </article>)}</div>
 }
 
 export function Reports() {
@@ -155,20 +176,28 @@ export function Reports() {
       await reload()
     } catch (err) { setProblem(err.message) } finally { setBusy(false) }
   }
-  return <div className="stack">
-    <form className="card stack" onSubmit={submit}>
-      <h2>File a complaint</h2>
-      <label>Category<select name="type" className="input">{['other', 'billing', 'host', 'specs', 'drive'].map(t => <option key={t}>{t}</option>)}</select></label>
-      <label>Subject<input className="input" name="subject" required maxLength={200} /></label>
-      <label>Details<textarea className="input" name="body" rows={4} maxLength={10000} /></label>
+  return <div className="grid cols-2 complaint-layout">
+    <form className="card" onSubmit={submit}>
+      <h2 className="section-title">File a complaint</h2>
+      <div className="field"><label htmlFor="case-type">Category</label>
+        <select id="case-type" name="type" className="select">{['other', 'billing', 'host', 'specs', 'drive'].map(t =>
+          <option key={t} value={t}>{t[0].toUpperCase() + t.slice(1)}</option>)}</select></div>
+      <div className="field"><label htmlFor="case-subject">Subject</label>
+        <input id="case-subject" className="input" name="subject" required maxLength={200} /></div>
+      <div className="field"><label htmlFor="case-details">Details</label>
+        <textarea id="case-details" className="input" name="body" rows={4} maxLength={10000} /></div>
       <div className="grid cols-2">
-        <label>User ID (optional)<input name="about_user_id" className="input" type="number" min="1" /></label>
-        <label>Node ID (optional)<input name="about_node_id" className="input" type="number" min="1" /></label>
+        <div className="field"><label htmlFor="case-user">User ID (optional)</label>
+          <input id="case-user" name="about_user_id" className="input" type="number" min="1" /></div>
+        <div className="field"><label htmlFor="case-node">Node ID (optional)</label>
+          <input id="case-node" name="about_node_id" className="input" type="number" min="1" /></div>
       </div>
       <Alert>{problem || error}</Alert>
       <button disabled={busy} className="btn btn-primary">Submit complaint</button>
     </form>
-    <h2>My complaints</h2>
-    {data && <Cases rows={data} />}
+    <section>
+      <h2 className="section-title">My complaints</h2>
+      {data && <Cases rows={data} />}
+    </section>
   </div>
 }

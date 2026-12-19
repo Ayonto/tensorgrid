@@ -1,8 +1,8 @@
 import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../../core/auth'
 import { bdt, monthYear } from '../../core/format'
-import { Alert, Loading, NodeStatus } from '../../core/ui'
-import { useFetch } from '../../core/useFetch'
+import { Alert, Loading, NodeStatus, VerificationBadge } from '../../core/ui'
+import { useSnapshot } from '../wallet/useSnapshot'
 import { Reputation } from './Marketplace'
 
 const Spec = ({ k, v }) => <div className="spec"><span className="k">{k}</span><span className="v">{v ?? '—'}</span></div>
@@ -10,8 +10,9 @@ const Spec = ({ k, v }) => <div className="spec"><span className="k">{k}</span><
 export default function NodeDetail() {
   const { nodeId } = useParams()
   const { user } = useAuth()
-  const { data: node, error, loading, reload } = useFetch(`/nodes/${nodeId}`)
-  if (loading) return <Loading />
+  const { data, error, reload } = useSnapshot([`/nodes/${nodeId}`])
+  const node = data?.[0]
+  if (!node && !error) return <Loading />
   if (error) return <><div className="breadcrumb"><Link to="/marketplace"><b>Marketplace</b></Link></div><Alert>{error}</Alert></>
 
   const mine = node.host_id === user.id
@@ -27,9 +28,11 @@ export default function NodeDetail() {
           <h1>{node.gpu_model} · {node.vram_gb} GB</h1>
           <p className="row gap-sm wrap" style={{ alignItems: 'center' }}>
             <span>Hosted by {node.host_name}</span>·<NodeStatus node={node} />·<Reputation node={node} />
+            <VerificationBadge status={node.verification_status} />
           </p>
         </div>
         <div className="actions">
+          {mine && <Link className="btn btn-outline" to={`/host/nodes/${node.id}/verification`}>Hardware verification</Link>}
           {mine && <Link className="btn btn-outline" to={`/host/nodes/${node.id}/edit`}>Edit your node</Link>}
         </div>
       </div>
@@ -83,6 +86,7 @@ export default function NodeDetail() {
                 <small className="muted">{node.auto_accept ? 'Starts immediately' : 'Host approval required'} · Billed per minute</small>
                 <Link className="btn btn-primary btn-block btn-lg" to={'/rentals/new/' + node.id}>Rent this GPU</Link>
               </> : <div className="help">{!node.accept_new_rentals ? 'The host has paused rentals.' :
+                node.verification_status !== 'verified' ? 'Hardware verification is required before booking.' :
                 node.status === 'online' ? 'Waiting for a recent live GPU report.' : 'This node is unavailable.'}{' '}
                 <button className="btn-link" onClick={reload}>Check again</button></div>}
           </div>

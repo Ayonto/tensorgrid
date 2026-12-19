@@ -6,7 +6,7 @@ import { Alert, Empty, Loading } from '../../core/ui'
 import { useFetch } from '../../core/useFetch'
 import { duration } from './MyJobs'
 
-function RunForm({ rental, remaining, workspace, review, onReview }) {
+function RunForm({ rental, remaining, workspace, review, onReview, fromQueue }) {
   const navigate = useNavigate()
   const { data, loading, error, reload } = useFetch(`/workspaces/${workspace.id}`)
   const [changes, setChanges] = useState({})
@@ -48,7 +48,7 @@ function RunForm({ rental, remaining, workspace, review, onReview }) {
       const job = await api('/jobs', { method: 'POST', body: {
         ...spec, arguments: spec.arguments || null, dependency_file: spec.dependency_file || null, as_draft: draft,
       } })
-      navigate(`/jobs/${job.id}`, { replace: true })
+      navigate(fromQueue && !draft ? '/jobs/queue?rental_id=' + rental.id : `/jobs/${job.id}`, { replace: true })
     } catch (err) {
       setProblem(err.message)
       setBusy(false)
@@ -137,7 +137,8 @@ function RunForm({ rental, remaining, workspace, review, onReview }) {
         <Alert kind="warn">{unavailable}</Alert>
         <Alert>{problem}</Alert>
         <button key={review ? 'launch' : 'review'} className="btn btn-primary btn-block" disabled={busy || !ready || !!unavailable}>
-          {busy ? 'Validating…' : review ? 'Launch job' : 'Review & launch'}
+          {busy ? 'Validating…' : fromQueue ? (review ? 'Add to queue' : 'Review job')
+            : (review ? 'Launch job' : 'Review & launch')}
         </button>
         {review ? <button type="button" className="btn btn-ghost btn-block" disabled={busy} onClick={() => toggleReview(false)}>Back</button>
           : <button type="submit" value="draft" className="btn btn-ghost btn-block" disabled={busy || !ready || !remaining}>Save draft</button>}
@@ -148,6 +149,7 @@ function RunForm({ rental, remaining, workspace, review, onReview }) {
 
 export default function NewJob() {
   const [params] = useSearchParams()
+  const fromQueue = params.get('from') === 'queue'
   const [rentalId, setRentalId] = useState(params.get('rental_id') || '')
   const [workspaceId, setWorkspaceId] = useState(params.get('workspace_id') || '')
   const [review, setReview] = useState(false)
@@ -175,8 +177,10 @@ export default function NewJob() {
   const reviewing = review && rental && workspace
   return (
     <>
-      <div className="breadcrumb"><Link className="btn-link" to="/jobs">My Jobs</Link> / New job{reviewing && ' / Review'}</div>
-      <div className="page-head"><div><h1>{reviewing ? 'Review & launch' : 'New training job'}</h1>
+      <div className="breadcrumb"><Link className="btn-link" to="/jobs">My Jobs</Link>
+        {fromQueue && <> / <Link className="btn-link" to={'/jobs/queue?rental_id=' + rentalId}>Queue</Link></>}
+        {' / New job'}{reviewing && ' / Review'}</div>
+      <div className="page-head"><div><h1>{reviewing ? (fromQueue ? 'Review job' : 'Review & launch') : 'New training job'}</h1>
         <p>{reviewing ? 'Confirm the run before it enters the queue.' : 'Choose a rented GPU and a Google Drive project.'}</p></div></div>
       {loading && <Loading />}
       {problem && <Alert>{problem} <button className="btn-link" onClick={() => { reload(); spaces.reload() }}>Retry</button></Alert>}
@@ -207,7 +211,7 @@ export default function NewJob() {
         </section>
       )}
       {rental && workspace && <RunForm key={`${rental.id}-${workspace.id}`} rental={rental} remaining={remaining(rental)}
-        workspace={workspace} review={review} onReview={setReview} />}
+        workspace={workspace} review={review} onReview={setReview} fromQueue={fromQueue} />}
     </>
   )
 }

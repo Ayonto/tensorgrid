@@ -48,7 +48,7 @@ def root():
             "F1 Marketplace & Nodes", "F2 Accounts & RBAC", "F3 Workspace Isolation",
             "F4 Resource Estimation", "F5 Worker Agent & Telemetry", "F6 Drive Workspaces",
             "F7 Wallet & Billing", "F8 Job Submission", "F9 Training Studio",
-            "F11 Rentals & Pricing", "F12 Administration",
+            "F11 Rentals & Pricing", "F12 Administration", "Training Job Queue Management",
         ],
         "docs": "/docs",
         "port": PORT,

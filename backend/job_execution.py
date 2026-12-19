@@ -103,19 +103,34 @@ def finish(job, run, status, when, message=None, exit_code=None):
 
 def expire_jobs(db: Session, now: datetime):
     """Expire unclaimed jobs and abandon only runs whose control channel died."""
-    expired = (db.query(Rental.id).filter(or_(Rental.status != "active", Rental.ends_at.is_(None),
-                                              Rental.ends_at <= now)).scalar_subquery())
-    db.query(Job).filter(Job.status == "queued", Job.rental_id.in_(expired)).update(
-        {Job.status: "interrupted", Job.finished_at: now}, synchronize_session=False)
-    stale = (db.query(Job, JobRun).join(JobRun, JobRun.job_id == Job.id)
-             .filter(JobRun.active_node_id.isnot(None), JobRun.last_contact < now - CONTACT_TIMEOUT)
-             .with_for_update().all())
-    for job, run in stale:
+    from billing import lock_rental, settle_if_due
+    from job_queue import close_waiting
+    # Catch legacy rentals and downtime. Recheck after locking in case of an extension.
+    expired = (db.query(Rental.id).join(Job, Job.rental_id == Rental.id)
+               .filter(Job.status == "queued", or_(Rental.status != "active", Rental.ends_at.is_(None),
+                                                  Rental.ends_at <= now)).distinct().all())
+    for (rental_id,) in expired:
+        rental, _ = lock_rental(db, rental_id)
+        if not time_left(rental, now):
+            close_waiting(db, rental, min(now, rental.ends_at or now))
+        db.commit()
+    stale = (db.query(Job.id, Job.rental_id).join(JobRun, JobRun.job_id == Job.id)
+             .filter(JobRun.active_node_id.isnot(None), JobRun.last_contact < now - CONTACT_TIMEOUT).all())
+    for job_id, rental_id in stale:
+        # Recheck in billing lock order before releasing the worker's assignment.
+        if rental_id:
+            rental, node = lock_rental(db, rental_id)
+            settle_if_due(db, rental, node, now)
+        job = db.get(Job, job_id, with_for_update=True, populate_existing=True)
+        run = db.get(JobRun, job_id, with_for_update=True, populate_existing=True)
+        if not run or not run.active_node_id or run.last_contact >= now - CONTACT_TIMEOUT:
+            db.commit()
+            continue
         if job.status == "running":
             finish(job, run, "interrupted", run.last_contact, "Worker contact lost during execution or sync.")
         else:
             run.active_node_id = None
-    db.commit()
+        db.commit()
 
 
 def interrupt_rental(db, rental_id, cutoff):

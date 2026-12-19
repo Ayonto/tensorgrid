@@ -25,7 +25,7 @@ export function Activity({ entries, recent = false }) {
   if (!entries.length) return <Empty title={recent ? 'No activity yet' : 'No transactions to show'}>
     {recent ? 'Top-ups, reservations, charges and refunds will appear here.' : 'Try a different filter or search term.'}
   </Empty>
-  return <table className="table finance-table activity-table">
+  return <table className="table stack-table finance-table activity-table">
     <thead><tr>
       <th>Date</th><th>{recent ? 'Description' : 'Reference'}</th><th>Type</th>
       <th className="right-align">Amount</th>{!recent && <th>Status</th>}<th className="right-align">Balance</th>

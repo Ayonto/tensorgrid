@@ -127,8 +127,8 @@ function Security({ me }) {
       <div className="span-2 stack">
         <div className="card">
           <div className="section-title">Sign-in method</div>
-          <div className="between">
-            <div className="row" style={{ alignItems: 'center', gap: 12 }}>
+          <div className="between wrap">
+            <div className="row" style={{ alignItems: 'center', gap: 12, overflowWrap: 'anywhere' }}>
               <span style={GOOGLE_DOT} />
               <div><b>Google</b><div className="help" style={{ margin: 0 }}>{me.email}</div></div>
             </div>
@@ -151,20 +151,20 @@ function Security({ me }) {
           {loading && !sessions && <Loading />}
           {sessions && (
             <div className="table-wrap">
-              <table className="table">
+              <table className="table stack-table">
                 <thead><tr><th>Device</th><th>Signed in</th><th>Last active</th><th /></tr></thead>
                 <tbody>
                   {sessions.map((s) => (
                     <tr key={s.id}>
-                      <td className="t-main">
+                      <td className="t-main row-title">
                         {device(s.user_agent)}
                         {s.is_current && <span className="badge accent" style={{ marginLeft: 6 }}>this device</span>}
                         {s.method === 'dev' && <span className="badge" style={{ marginLeft: 6 }}>developer sign-in</span>}
                         <div className="help" style={{ margin: 0 }}>{s.ip_address || ''}</div>
                       </td>
-                      <td className="muted">{dateTime(s.created_at)}</td>
-                      <td className="muted">{s.is_current ? 'Now' : timeAgo(s.last_seen_at)}</td>
-                      <td style={{ textAlign: 'right' }}>
+                      <td className="muted" data-label="Signed in">{dateTime(s.created_at)}</td>
+                      <td className="muted" data-label="Last active">{s.is_current ? 'Now' : timeAgo(s.last_seen_at)}</td>
+                      <td className="row-actions">
                         {!s.is_current && (
                           <button className="btn btn-ghost btn-sm"
                             onClick={() => run(() => api(`/accounts/sessions/${s.id}`, { method: 'DELETE' }))}>Sign out</button>

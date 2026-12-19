@@ -3,6 +3,7 @@ import { initials } from './format'
 
 const STATUS = {
   online: ['ok', 'Available'],
+  reporting: ['ok', 'Online'],
   unavailable: ['off', 'Unavailable'],
   busy: ['busy', 'Busy'],
   throttled: ['err', 'Throttled'],
@@ -25,6 +26,13 @@ const STATUS = {
   failed: ['err', 'Failed'],
   stopped: ['err', 'Stopped'],
   interrupted: ['busy', 'Interrupted'],
+  open: ['busy', 'Open'],
+  in_review: ['info', 'In review'],
+  resolved: ['ok', 'Resolved'],
+  held: ['busy', 'Held'],
+  settled: ['ok', 'Settled'],
+  verified: ['ok', 'Verified'],
+  corrected: ['info', 'Corrected'],
 }
 
 export function StatusBadge({ status }) {
@@ -34,6 +42,16 @@ export function StatusBadge({ status }) {
 
 export function NodeStatus({ node }) {
   return <StatusBadge status={node.status === 'online' && !node.rental_available ? 'unavailable' : node.status} />
+}
+
+export function VerificationBadge({ status }) {
+  if (status === 'mismatch') return <span className="badge err">Mismatch</span>
+  if (status !== 'verified') return <span className="badge busy">Pending Verification</span>
+  return <span className="badge ok" title="Worker specifications match this listing">
+    <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"
+      strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+      <path d="M10 2 3 5v5c0 4 4 7 7 8 3-1 7-4 7-8V5Z" /><path d="m7 10 2 2 4-4" />
+    </svg>Verified</span>
 }
 
 export function Avatar({ user, size, className = 'a2' }) {

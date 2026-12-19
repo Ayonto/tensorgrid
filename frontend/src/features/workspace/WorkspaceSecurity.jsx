@@ -37,7 +37,7 @@ export default function WorkspaceSecurity() {
         )}
       </div>
 
-      <div className="grid cols-4" style={{ marginBottom: 18 }}>
+      <div className="grid cols-4 summary-grid" style={{ marginBottom: 18 }}>
         <div className="kpi"><div className="label">Blocked attempts</div><div className="val">{items.length}</div></div>
         <div className="kpi"><div className="label">Last 24 hours</div><div className="val">{recent}</div></div>
         <div className="kpi"><div className="label">Jobs stopped</div><div className="val">{stopped}</div>
@@ -59,24 +59,24 @@ export default function WorkspaceSecurity() {
           )}
           {items.length > 0 && (
             <div className="table-wrap">
-              <table className="table">
+              <table className="table stack-table">
                 <thead><tr><th>When</th><th>Node / job</th><th>Tried to</th><th>Why it was blocked</th></tr></thead>
                 <tbody>
                   {items.map((v) => (
                     <tr key={v.id}>
-                      <td className="muted" style={{ whiteSpace: 'nowrap' }}>{dateTime(v.created_at)}</td>
-                      <td>
+                      <td className="muted" data-label="When">{dateTime(v.created_at)}</td>
+                      <td className="row-title">
                         <b>{v.node_gpu_model}</b> <span className="faint">#{v.node_id}</span>
                         <div className="help" style={{ margin: 0 }}>
                           {v.job_id ? `Job #${v.job_id}${v.job_name ? ` · ${v.job_name}` : ''}` : 'No job attached'}
                           {!v.as_host && ' · your job'}
                         </div>
                       </td>
-                      <td><span className="badge">{v.operation}</span><div className="path" style={{ marginTop: 4 }}>{v.attempted_path}</div></td>
-                      <td>
+                      <td data-label="Tried to"><div><span className="badge">{v.operation}</span><div className="path" style={{ marginTop: 4 }}>{v.attempted_path}</div></div></td>
+                      <td data-label="Why it was blocked"><div>
                         <span className="badge err">{v.reason}</span>
                         {v.job_stopped && <div><span className="badge busy" style={{ marginTop: 6 }}>job stopped</span></div>}
-                      </td>
+                      </div></td>
                     </tr>
                   ))}
                 </tbody>

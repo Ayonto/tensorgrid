@@ -25,9 +25,10 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 import drive
+from billing import begin_write
 from database import get_db
 from deps import get_agent_node, get_current_user
-from models import DriveConnection, Job, JobOutput, Node, Rental, User, Workspace
+from models import DriveConnection, Job, JobOutput, JobRecovery, JobRun, Node, Rental, User, Workspace
 from schemas import DriveConnect, WorkspaceCreate, WorkspaceMarks
 
 router = APIRouter(tags=["F6 · Drive Workspaces"])
@@ -320,7 +321,6 @@ def agent_files(job_id: int, db: Session = Depends(get_db), node: Node = Depends
         files, truncated = drive.Drive(conn).walk(ws.drive_folder_id)
     if truncated:
         raise HTTPException(422, "Drive could not list the entire project.")
-    from models import JobRecovery
     recovery = db.query(JobRecovery).filter_by(replacement_id=job.id).first()
     resume_path = None
     if recovery:
@@ -363,8 +363,36 @@ def _output_path(job: Job, raw: str) -> tuple[str, str]:
     raise HTTPException(status_code=422, detail="Only files in the job's output and checkpoint folders are saved.")
 
 
-def _save_output(db: Session, node: Node, job_id: int, path: str, data, size: int) -> dict:
-    job = _agent_job(db, job_id, node)
+def _upload_job(db, node, job_id, path, recovery, *, lock=False):
+    if not recovery:
+        return _agent_job(db, job_id, node)
+    # A disconnected worker may send one last checkpoint. No workspace reads,
+    # output writes, or replacement of a checkpoint already selected for resume.
+    query = (db.query(Job).join(Rental, Rental.id == Job.rental_id).join(JobRun, JobRun.job_id == Job.id)
+             .filter(Job.id == job_id, Rental.node_id == node.id))
+    job = (query.populate_existing().with_for_update() if lock else query).first()
+    if not job:
+        raise HTTPException(404, "Job assignment not found.")
+    if job.status == "running":
+        raise HTTPException(409, "Waiting for the worker assignment to close.")
+    if job.status != "interrupted" or db.get(JobRecovery, job_id, with_for_update=lock):
+        raise HTTPException(410, "The original worker can discard its recovery copy.")
+    kind, clean = _output_path(job, path)
+    prefix = (job.checkpoint_dir or "checkpoints") + "/recovered/"
+    if kind != "checkpoint" or not clean.startswith(prefix) or "/" in clean[len(prefix):]:
+        raise HTTPException(422, "Expected a recovery checkpoint.")
+    if (db.query(JobOutput.id).filter(JobOutput.job_id == job.id, JobOutput.kind == "checkpoint",
+                                      JobOutput.path.startswith(prefix, autoescape=True)).first()):
+        raise HTTPException(410, "The recovery copy was already synchronized.")
+    return job
+
+
+def _save_output(db: Session, node: Node, job_id: int, path: str, data, size: int, recovery=False) -> dict:
+    if recovery:
+        begin_write(db)
+    job = _upload_job(db, node, job_id, path, recovery, lock=True)
+    if recovery and size == 0:
+        raise HTTPException(422, "A recovery checkpoint must contain data.")
     kind, clean = _output_path(job, path)
     existing = db.query(JobOutput).filter_by(job_id=job.id, path=clean).first()
     if existing:
@@ -400,9 +428,9 @@ def _save_output(db: Session, node: Node, job_id: int, path: str, data, size: in
 
 @router.post("/agent/jobs/{job_id}/outputs", status_code=201,
              summary="[worker agent] Save one output / checkpoint file to the researcher's Drive (raw bytes body)")
-async def agent_upload(job_id: int, request: Request, path: str = Query(..., max_length=500),
+async def agent_upload(job_id: int, request: Request, path: str = Query(..., max_length=500), recovery: bool = False,
                        db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
-    job = _agent_job(db, job_id, node)
+    job = _upload_job(db, node, job_id, path, recovery)
     _output_path(job, path)
     # Keep large model checkpoints off the Python heap. Close the temporary file even on disconnect.
     with SpooledTemporaryFile(max_size=8 * 1024 * 1024) as data:
@@ -412,4 +440,4 @@ async def agent_upload(job_id: int, request: Request, path: str = Query(..., max
         data.seek(0)
         db.rollback()  # recheck the assignment after the potentially long transfer
         body = data.read() if size <= 8 * 1024 * 1024 else data
-        return await run_in_threadpool(_save_output, db, node, job_id, path, body, size)
+        return await run_in_threadpool(_save_output, db, node, job_id, path, body, size, recovery)

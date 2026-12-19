@@ -118,7 +118,7 @@ function Users({ version }) {
   return (
     <>
       <div className="filterbar" style={{ marginBottom: 14 }}>
-        <label className="search">⌕<input placeholder="Name or email…" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+        <label className="search"><input type="search" aria-label="Search users" placeholder="Name or email…" value={q} onChange={(e) => setQ(e.target.value)} /></label>
         {[['', 'All'], ['researchers', 'Researchers'], ['hosts', 'Hosts'], ['pending', 'Host review'], ['admins', 'Admins'], ['suspended', 'Suspended'], ['deactivated', 'Deactivated']].map(([v, l]) => (
           <button key={v} className={`chip sm${cap === v ? ' on' : ''}`} onClick={() => setCap(v)}>{l}</button>
         ))}
@@ -130,24 +130,24 @@ function Users({ version }) {
         {data && data.length === 0 && <Empty title="No users match" />}
         {data?.length > 0 && (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table stack-table">
               <thead><tr><th>User</th><th>Capabilities</th><th>State</th><th /></tr></thead>
               <tbody>
                 {data.map((u) => (
                   <tr key={u.id}>
-                    <td>
-                      <div className="row gap-sm" style={{ alignItems: 'center' }}>
+                    <td className="row-title">
+                      <div className="row gap-sm" style={{ alignItems: 'center', flexWrap: 'nowrap' }}>
                         <Avatar user={u} className="avatar-sm a2" />
                         <div><Link className="btn-link" to={'/admin/users/' + u.id}>{u.full_name}</Link><div className="help" style={{ margin: 0 }}>{u.email}</div></div>
                       </div>
                     </td>
-                    <td><span className="row gap-sm wrap">
+                    <td data-label="Capabilities"><span className="row gap-sm wrap">
                       <span className="badge accent">Researcher</span>
                       {u.is_host && <span className="badge info">Host</span>}
                       {u.is_admin && <span className="badge ok">Admin</span>}
                     </span></td>
-                    <td><StatusBadge status={u.status} /></td>
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{actionsFor(u)}</td>
+                    <td data-label="State"><StatusBadge status={u.status} /></td>
+                    <td className="row-actions">{actionsFor(u)}</td>
                   </tr>
                 ))}
               </tbody>

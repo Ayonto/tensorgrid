@@ -250,6 +250,28 @@ def running_job(db, connected, workspace):
     return {"id": job.id, "key": {"X-Agent-Key": "tg_live_node"}, "other": {"X-Agent-Key": "tg_live_other"}}
 
 
+def test_reconnected_agent_can_only_deliver_one_checkpoint(client, db, connected, running_job):
+    from models import JobRun
+    jid, key = running_job["id"], running_job["key"]
+    db.add(JobRun(job_id=jid))
+    db.get(Job, jid).status = "interrupted"
+    db.commit()
+    path = f"/agent/jobs/{jid}"
+    url = path + "/outputs?recovery=true&path="
+    checkpoint = url + "checkpoints/recovered/model.pt"
+    assert client.get(path + "/files", headers=key).status_code == 404
+    assert client.post(checkpoint, headers=running_job["other"], content=b"x").status_code == 404
+    assert client.post(url + "outputs/model", headers=key, content=b"x").status_code == 422
+    assert client.post(checkpoint, headers=key, content=b"").status_code == 422
+    result = client.post(checkpoint, headers=key, content=b"model")
+    assert result.status_code == 201, result.text
+    assert client.post(checkpoint, headers=key, content=b"other").status_code == 410
+    assert db.query(JobOutput).filter_by(job_id=jid).one().size_bytes == 5
+    assert len(FakeDrive.uploads) == 1
+    FakeDrive.items[db.get(JobOutput, result.json()["id"]).drive_file_id]["size"] = "5"
+    assert client.get(f"/jobs/{jid}/recovery", headers=connected["h"]).json()["checkpoint_id"] == result.json()["id"]
+
+
 def test_agent_gets_signed_file_list(client, running_job):
     r = client.get(f"/agent/jobs/{running_job['id']}/files", headers=running_job["key"])
     assert r.status_code == 200, r.text

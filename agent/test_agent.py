@@ -47,6 +47,7 @@ def test_no_gpu_means_simulated_and_labelled(monkeypatch):
     report = metrics.Sampler(seed=1).read()
     assert report["simulated"] is True and report["gpu_name"] == "Simulated GPU"
     assert report["cuda_version"] is None
+    assert "cpu_model" not in report and "python_versions" not in report
     assert 0 <= report["gpu_util_pct"] <= 100 and report["vram_used_gb"] <= report["vram_total_gb"]
 
 
@@ -67,6 +68,42 @@ def test_forced_simulation_ignores_the_gpu(monkeypatch):
     sampler.set_simulated_vram(12)
     report = sampler.read()
     assert report["simulated"] is True and report["vram_total_gb"] == 12
+    assert "storage_gb" not in report and "cpu_cores" not in report
+
+
+def test_real_report_includes_current_inventory_and_work_volume(monkeypatch, tmp_path):
+    import hardware
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(metrics, "_run", lambda args: "RTX 3060, 37, 2048, 12288, 55, 551.86\n")
+    monkeypatch.setattr(hardware, "cpu_model", lambda: "Ryzen 9 5900X")
+    monkeypatch.setattr(hardware.psutil, "cpu_count", lambda logical: 24 if logical else 12)
+    def disk(path):
+        assert os.path.samefile(path, tmp_path)
+        return SimpleNamespace(total=1_000_000_000_000)
+    monkeypatch.setattr(hardware.psutil, "disk_usage", disk)
+    monkeypatch.setattr(hardware, "available_python", lambda: ["3.11", "3.13"])
+    sampler = metrics.Sampler(work_dir=tmp_path / "future" / "jobs")
+    report = sampler.read()
+    assert not report["simulated"] and report["gpu_name"] == "RTX 3060"
+    assert report["cpu_cores"] == 12 and report["cpu_model"] == "Ryzen 9 5900X"
+    assert report["storage_gb"] == 1000 and report["python_versions"] == ["3.11", "3.13"]
+    monkeypatch.setattr(hardware, "cpu_model", lambda: "Ryzen 9 7900X")
+    assert sampler.read()["cpu_model"] == "Ryzen 9 7900X"
+    monkeypatch.setattr(hardware, "volume_gb", lambda work_dir: (_ for _ in ()).throw(OSError()))
+    assert sampler.read()["storage_gb"] is None
+
+
+def test_python_discovery_checks_executables_and_ignores_mislabeled_versions(monkeypatch, tmp_path):
+    import hardware
+    current = f"{sys.version_info.major}.{sys.version_info.minor}"
+    alt = "3.10" if current != "3.10" else "3.11"
+    for v in (alt, "3.99"):
+        (tmp_path / ("python" + v + (".exe" if os.name == "nt" else ""))).touch()
+    monkeypatch.setattr(hardware.os, "get_exec_path", lambda: [str(tmp_path), str(tmp_path / "missing")])
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: name if name.startswith("python") else None)
+    monkeypatch.setattr(hardware, "_command", lambda args: alt)
+    assert set(hardware.available_python()) == {current, alt}
 
 
 def test_nvidia_smi_output_is_parsed(monkeypatch):
@@ -320,6 +357,88 @@ def test_upload_failure_is_not_success(tmp_path):
     p = Refused({"train.py": b"open('outputs/model', 'w').write('trained')"})
     assert run(p, tmp_path)[0] == "failed"
     assert "synchronization failed" in p.message
+
+
+def test_replacement_receives_checkpoint_and_does_not_upload_it_again(tmp_path):
+    class Replacement(FakePlatform):
+        def files(self, job_id):
+            return {**super().files(job_id), "resume_path": "checkpoints/resume.pt"}
+
+    script = b"""
+import os
+from pathlib import Path
+data = Path(os.environ["TG_RESUME_CHECKPOINT"]).read_bytes()
+Path("outputs/result").write_bytes(data + b"-continued")
+"""
+    api = Replacement({"train.py": script, "checkpoints/resume.pt": b"epoch-3"})
+    assert run(api, tmp_path)[0] == "completed"
+    assert api.uploads == {"outputs/result": b"epoch-3-continued"}
+    assert not list((tmp_path / "work").iterdir())
+
+
+def test_final_snapshots_are_ordered_by_file_time_and_exclude_unchanged_inputs(tmp_path):
+    from pathlib import Path
+    api = FakePlatform({})
+    with JobWorkspace(tmp_path / "work", 7) as ws:
+        ws.write_file("ckpt/last", b"latest")
+        older = ws.write_file("ckpt/nested/first", b"earlier")
+        os.utime(older, (1, 1))
+        original = ws.write_file("ckpt/input", b"starting point")
+        skip = {Path(original): (original.stat().st_mtime_ns, original.stat().st_size)}
+        upload_results(api, ws, 7, ["ckpt"], skip=skip)
+        assert list(api.uploads.values()) == [b"earlier", b"latest"]
+
+
+def test_outage_retains_only_the_unsent_checkpoint_until_ack(tmp_path):
+    from recovery import recover_pending
+
+    class Disconnected(FakePlatform):
+        def upload(self, job_id, path, data):
+            raise ApiError(404, "Assignment closed")
+
+        def recover(self, job_id, path, data):
+            if not self.online:
+                raise OSError("offline")
+            self.uploads[path] = data.read_bytes()
+
+    api = Disconnected({"train.py": b"open('checkpoints/last.pt','wb').write(b'weights')",
+                        "private.csv": b"private dataset"})
+    run(api, tmp_path)
+    base = tmp_path / "work"
+    assert {p.name for p in base.iterdir()} == {"pending-7.json", "pending-7.bin"}
+    api.online = False
+    recover_pending(api, base, print)
+    assert (base / "pending-7.bin").read_bytes() == b"weights"
+    api.online = True
+    recover_pending(api, base, print)
+    assert api.uploads == {"checkpoints/recovered/last.pt": b"weights"}
+    assert not list(base.iterdir())
+
+
+def test_startup_rescues_latest_checkpoint_and_keeps_workers_separate(tmp_path):
+    from recovery import RecoveryCopy, recover_pending, worker_directory
+    from sandbox import cleanup_stale
+    api = FakePlatform({})
+    api.recover = api.upload
+    with worker_directory(tmp_path, "test", "node1") as base:
+        ws = JobWorkspace(base, 7)
+        ws.create()
+        RecoveryCopy(ws).start("ckpt", {"files": [{"path": "ckpt/input"}]})
+        old = ws.write_file("ckpt/old", b"old")
+        os.utime(old, (100, 100))
+        ws.write_file("ckpt/last", b"latest")
+        ws.write_file("ckpt/input", b"input")
+        ws.write_file("train.py", b"private")
+        with worker_directory(tmp_path, "test", "node2") as other:
+            assert not cleanup_stale(other) and ws.root.exists()
+        with pytest.raises(OSError):
+            with worker_directory(tmp_path, "test", "node1"):
+                pytest.fail("Opened a second writer")
+    with worker_directory(tmp_path, "test", "node1") as restarted:
+        recover_pending(api, restarted, print)
+        cleanup_stale(restarted)
+        assert not ws.root.exists() and not list(restarted.glob("pending-*"))
+        assert api.uploads == {"ckpt/recovered/last": b"latest"}
 
 
 def test_live_checkpoint_versions(tmp_path):

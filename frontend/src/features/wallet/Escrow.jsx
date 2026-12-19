@@ -143,13 +143,14 @@ export function Remaining({ hold }) {
   </small>
 }
 
-export function HoldActions({ hold }) {
+export function HoldActions({ hold, showQueue = false }) {
   const { open } = useEscrow()
   if (hold.status === 'requested') return <button className="btn btn-ghost btn-sm"
     onClick={() => open(hold, 'cancel')}>Cancel</button>
   return <div className="hold-actions">
     <button className="btn btn-ghost btn-sm" disabled={!hold.seconds} onClick={() => open(hold, 'complete')}>End rental</button>
     <button className="btn btn-outline btn-sm" disabled={!hold.seconds} onClick={() => open(hold, 'extend')}>Extend</button>
+    {showQueue && hold.seconds > 0 && <Link className="btn btn-outline btn-sm" to={'/jobs/queue?rental_id=' + hold.id}>Queue</Link>}
     {hold.seconds > 0 && <Link className="btn btn-primary btn-sm" to={'/jobs/new?rental_id=' + hold.id}>Run a job</Link>}
   </div>
 }
