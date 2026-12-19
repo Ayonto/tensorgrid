@@ -7,13 +7,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from config import FRONTEND_URL, ON_RENDER
 from database import Base, engine
 import models  # noqa: F401
 from routers import accounts, admin, auth, jobs, nodes, rentals, wallet, workspace
 import node_health
 from routers import drive_workspaces, estimate, telemetry
 
-PORT = 8000
+PORT = int(os.getenv("PORT", "8000"))
 
 Base.metadata.create_all(bind=engine)
 
@@ -26,7 +27,10 @@ app = FastAPI(
     lifespan=node_health.lifespan,
 )
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware, allow_origins=[FRONTEND_URL] if ON_RENDER else ["*"],
+    allow_methods=["*"], allow_headers=["*"],
+)
 app.include_router(auth.router)
 app.include_router(accounts.router)
 app.include_router(admin.router)

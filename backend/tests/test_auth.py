@@ -51,3 +51,15 @@ def test_requests_need_a_valid_session(client, make_user, login):
 def test_dev_header_still_works_in_dev_mode(client, make_user):
     uid = make_user("a@x.com")
     assert client.get("/auth/me", headers={"X-User-Id": str(uid)}).json()["id"] == uid
+
+
+def test_hosted_api_rejects_local_dev_sessions_but_accepts_google(client, make_user, login, monkeypatch):
+    uid = make_user("researcher@example.com")
+    local_session = login(uid)
+    google(monkeypatch, email="researcher@example.com")
+    token = client.post("/auth/google", json={"credential": "x"}).json()["token"]
+    monkeypatch.setattr("deps.DEV_LOGIN", False)
+
+    assert client.get("/auth/me", headers=local_session).status_code == 401
+    assert client.get("/auth/me", headers={"X-User-Id": str(uid)}).status_code == 401
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 200

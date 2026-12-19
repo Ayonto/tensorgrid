@@ -43,6 +43,9 @@ def get_current_session(
     now = datetime.utcnow()
     if sess is None or sess.revoked_at is not None or sess.expires_at < now:
         raise HTTPException(status_code=401, detail="Your session has expired. Please sign in again.")
+    # Local and hosted instances can use the same database.
+    if sess.method == "dev" and not DEV_LOGIN:
+        raise HTTPException(status_code=401, detail="Please sign in with Google.")
     if now - (sess.last_seen_at or now) > timedelta(minutes=1):
         sess.last_seen_at = now
         db.commit()

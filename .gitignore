@@ -2,6 +2,7 @@
 .env
 *.env.local
 backend/.env
+/backend/env
 
 # ── python ──
 __pycache__/

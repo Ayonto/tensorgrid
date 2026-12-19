@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: tensorgrid-api
+    runtime: python
+    plan: free
+    region: singapore
+    # Use the repository root so the host dashboard can package agent/ for download.
+    buildCommand: python -m pip install -r backend/requirements.txt
+    startCommand: python -m uvicorn main:app --app-dir backend --host 0.0.0.0 --port $PORT --workers 1 --no-access-log
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_SSL
+        value: "true"
+      - key: DEV_LOGIN
+        value: "false"
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      # Use the local Vite proxy until the Vercel origin is available.
+      - key: FRONTEND_URL
+        value: http://localhost:5173

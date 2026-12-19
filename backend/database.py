@@ -1,4 +1,6 @@
 """SQLAlchemy engine, session factory and declarative Base."""
+import ssl
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
@@ -12,8 +14,9 @@ if not DATABASE_URL:
 
 _connect_args: dict = {}
 if DB_SSL:
-    # {"ca": None} still negotiates TLS and verifies against the OS trust store.
-    _connect_args["ssl"] = {"ca": DB_SSL_CA}
+    # An SSL context verifies both the hostname and the certificate chain,
+    # including when TiDB uses a publicly trusted CA and DB_SSL_CA is unset.
+    _connect_args["ssl"] = ssl.create_default_context(cafile=DB_SSL_CA)
 
 engine = create_engine(
     DATABASE_URL,
