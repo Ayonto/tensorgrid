@@ -22,6 +22,6 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
-      # Use the local Vite proxy until the Vercel origin is available.
+      # Hosted browser origin and sandbox return URL. Local Vite uses backend/.env.
       - key: FRONTEND_URL
-        value: http://localhost:5173
+        value: https://tensorgrid-ten.vercel.app

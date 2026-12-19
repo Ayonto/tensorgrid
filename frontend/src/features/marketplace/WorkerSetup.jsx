@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api } from '../../core/api'
+import { api, workerCommand } from '../../core/api'
 import { Alert, CopyButton } from '../../core/ui'
 
 export function DownloadAgent() {
@@ -70,7 +70,7 @@ export default function WorkerSetup({ nodeId }) {
         </li>
         <li><strong>Connect node #{nodeId}</strong>
           <p>Run this command and paste the private key at the hidden prompt. Keep the terminal open.</p>
-          <Command text={'python agent.py --prompt-key --api ' + window.location.origin + '/api'} />
+          <Command text={workerCommand()} />
           <button type="button" className="btn-link" disabled={busy} onClick={readKey}>
             {copied ? 'Node key copied' : 'Copy node API key'}
           </button>

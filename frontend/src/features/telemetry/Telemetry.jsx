@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { toDate } from '../../core/format'
+import { workerCommand } from '../../core/api'
 import { Alert, CopyButton, Empty, Loading, StatusBadge, VerificationBadge } from '../../core/ui'
 import { useFetch } from '../../core/useFetch'
 import LineChart from './LineChart'
@@ -129,7 +130,7 @@ export default function Telemetry() {
   const to = new Date(now)
   const from = new Date(now - minutes * 60000)
   const chart = { from, to, gapMs: offlineAfter * 1000 }
-  const command = node?.agent_api_key ? `python agent.py --prompt-key --api ${window.location.origin}/api` : ''
+  const command = node?.agent_api_key ? workerCommand() : ''
 
   return (
     <>

@@ -20,6 +20,30 @@ TensorGrid is a GPU rental marketplace built for CSE471 project, BRAC University
 
 The [booking tests](backend/tests/test_f11_rentals.py) cover per-node settings, confirmations, locked rates and refunds. The [rental-to-job integration test](backend/tests/test_rental_jobs.py) checks job launch after both automatic and manual approval. See the [payment checks](backend/tests/test_f7_payments.py) and [billing checks](backend/tests/test_f7_billing.py) for callback validation, disconnections and concurrent settlement.
 
+## Hosted test deployment
+
+The [Vercel frontend](https://tensorgrid-ten.vercel.app) forwards `/api/*` to the
+[Render API](https://tensorgrid-api.onrender.com) using [vercel.json](frontend/vercel.json).
+The [hosted health check](https://tensorgrid-ten.vercel.app/api/health) tests both services.
+Worker commands shown on Vercel send job files directly to Render.
+
+Keep `DEV_LOGIN=false` and `FRONTEND_URL=https://tensorgrid-ten.vercel.app` on Render.
+The latter controls browser access and shurjoPay sandbox returns. Keep backend credentials
+on Render and in the ignored local `backend/.env`. Use test data only. Local and hosted
+instances that share a database also share users, jobs and balances.
+
+In **Google Auth Platform → Clients**, edit the existing web client used by the API.
+Preserve the local entries when adding the hosted ones.
+
+| Google setting | Hosted | Local |
+| --- | --- | --- |
+| Authorized JavaScript origins | `https://tensorgrid-ten.vercel.app` | `http://localhost:5173` |
+| Authorized redirect URIs | `https://tensorgrid-ten.vercel.app/drive/callback` | `http://localhost:5173/drive/callback` |
+
+To redeploy the frontend, run `npx vercel deploy --prod` inside the linked `frontend`
+folder. On a new machine, first use `npx vercel login` and `npx vercel link` to select
+the existing `tensorgrid` project. Local Vite still proxies to FastAPI on port 8000.
+
 ## Run locally
 
 ### First checkout

@@ -1,6 +1,12 @@
-// Tiny fetch wrapper. Every call goes to /api/* (proxied to FastAPI by Vite)
+// Every browser call goes to /api/* (proxied to FastAPI by Vite or Vercel)
 // with the session token, and turns FastAPI errors into readable messages.
 const TOKEN_KEY = 'tg_token'
+
+// Hosted workers send checkpoints directly to Render. Local workers use Vite.
+export function workerCommand() {
+  const base = import.meta.env.VITE_WORKER_API_URL || window.location.origin + '/api'
+  return `python agent.py --prompt-key --api ${base}`
+}
 
 export const tokenStore = {
   get() { try { return localStorage.getItem(TOKEN_KEY) } catch { return null } },
