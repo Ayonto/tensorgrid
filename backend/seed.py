@@ -47,12 +47,12 @@ def seed(reset: bool):
         wallet_for(db, nusrat.id, 6210)
 
         node1 = Node(host_id=rafiq.id, gpu_model="RTX 4090", vram_gb=24, cpu_model="Ryzen 9 5900X",
-                     cpu_cores=16, system_ram_gb=64, storage="1 TB NVMe",
+                     cpu_cores=16, system_ram_gb=64, work_path="D:\\TensorGrid", free_disk_gb=200,
                      python_versions=["3.10", "3.11", "3.12"], hourly_rate=Decimal("95"),
                      temperature_limit_c=83, status="online", cuda_version="12.4",
                      agent_api_key="tg_live_demo0001", sessions_count=37, interrupted_count=1)
         node2 = Node(host_id=rafiq.id, gpu_model="RTX 3060", vram_gb=12, cpu_model="Core i5-12400",
-                     cpu_cores=6, system_ram_gb=16, storage="512 GB SSD",
+                     cpu_cores=6, system_ram_gb=16, work_path="D:\\TensorGrid", free_disk_gb=100,
                      python_versions=["3.10", "3.11"], hourly_rate=Decimal("30"),
                      status="offline", agent_api_key="tg_live_demo0002")
         db.add_all([node1, node2])

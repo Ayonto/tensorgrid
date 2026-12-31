@@ -284,7 +284,7 @@ def all_nodes(db: Session = Depends(get_db),
         query = query.filter(Node.status == status_filter)
     nodes = query.order_by(Node.created_at.desc()).all()
     return [
-        {"id": n.id, "host_id": n.host_id, "cpu_cores": n.cpu_cores, "storage": n.storage,
+        {"id": n.id, "host_id": n.host_id, "cpu_cores": n.cpu_cores, "free_disk_gb": n.free_disk_gb,
          "python_versions": n.python_versions, "gpu_model": n.gpu_model, "cpu_model": n.cpu_model,
          "vram_gb": n.vram_gb, "system_ram_gb": n.system_ram_gb,
          "host_name": n.host.full_name if n.host else None,

@@ -4,7 +4,7 @@ import pytest
 from models import Node, Rental, User
 
 NODE = {"gpu_model": "RTX 4090", "vram_gb": 24, "cpu_model": "Ryzen 9 5900X", "cpu_cores": 16,
-        "system_ram_gb": 64, "storage": "1 TB NVMe", "python_versions": ["3.11", "3.10"],
+        "system_ram_gb": 64, "work_path": "D:\\TensorGrid", "free_disk_gb": 200, "python_versions": ["3.11", "3.10"],
         "hourly_rate": 95, "temperature_limit_c": 83}
 
 

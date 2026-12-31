@@ -11,18 +11,22 @@ runs a job:
 * Every path the platform handles for a job goes through `resolve()`, which
   rejects "..", absolute paths and links that lead outside the folder.
 * The job's own Python code runs under `guard_boot.py`, an audit hook that
-  blocks file access outside the folder and starting other programs.
+  blocks file access outside the folder and starting other programs. Python
+  worker processes are allowed and run under the same guard.
 * Every blocked attempt is recorded; after MAX_VIOLATIONS the job is stopped.
 
-Limits (honest): the audit hook guards Python-level file access. Native code a
-job loads could bypass it, so a production agent would add OS-level isolation
-(a separate low-privilege user or container) on top of this.
+Limits (honest): the guard runs inside the job's own process. It covers Python
+file access, SQLite and native file functions reached through ctypes. Compiled
+code that a job brings along could still bypass it, and file names and sizes
+outside the folder can be looked up. A production agent would add OS-level
+isolation (a separate low-privilege user or container) on top of this.
 """
 import json
 import ntpath
 import os
 import stat
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,6 +41,10 @@ class PathViolation(Exception):
     def __init__(self, path: str, reason: str):
         super().__init__(f"{reason}: {path}")
         self.path, self.reason = path, reason
+
+
+class _LimitReached(Exception):
+    """The job and its worker processes together used up the allowed attempts."""
 
 
 @dataclass
@@ -187,6 +195,7 @@ class JobWorkspace:
             **{str(k): str(v) for k, v in (env or {}).items()},
             "PATH": os.path.dirname(python),
             "TEMP": tmp, "TMP": tmp, "TMPDIR": tmp, "HOME": tmp, "USERPROFILE": tmp,
+            "APPDATA": tmp, "LOCALAPPDATA": tmp, "USERNAME": "tensorgrid", "USER": "tensorgrid",
             "CUDA_CACHE_PATH": tmp, "CUDA_VISIBLE_DEVICES": "0",
         }
         if os.name == "nt":
@@ -196,11 +205,27 @@ class JobWorkspace:
         if emit is None:
             def emit(stream, text):
                 captured[stream].append(text)
+        seen, reached = 0, None
+
+        def check_limit():
+            # Each worker process counts its own attempts. The shared log has the total.
+            nonlocal seen, reached
+            check()
+            size = os.path.getsize(self.log) if self.log.exists() else 0
+            if size != seen:
+                seen = size
+                if reached is None and self.log.read_bytes().count(b"\n") >= budget:
+                    reached = time.monotonic()
+            if reached is not None and time.monotonic() - reached > 2:   # it normally exits by itself
+                raise _LimitReached
+
         command = [python, "-I", "-S", "-B", "-u", "-X", "utf8", str(GUARD), str(self.root),
                    str(self.log), str(budget), str(entry), *args]
         blocked = []
         try:
-            code = supervise(command, self.root, env, check, emit, timeout)
+            code = supervise(command, self.root, env, check_limit, emit, timeout)
+        except _LimitReached:
+            code = STOP_EXIT_CODE
         finally:
             # Cancellation raises out of supervise. Collect any F3 events before cleanup.
             if self.log.exists():
@@ -210,6 +235,8 @@ class JobWorkspace:
                     except json.JSONDecodeError:
                         continue  # forced termination can leave a partial final line
             self.violations.extend(blocked)
+        if len(blocked) >= budget:
+            code = STOP_EXIT_CODE
         return RunResult(code, "".join(captured["stdout"]), "".join(captured["stderr"]), blocked)
 
 

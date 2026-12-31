@@ -16,6 +16,7 @@ def test_researcher_can_launch_a_job_on_a_rented_node(client, db, make_user, log
     node = client.post("/nodes", headers=host, json={
         "gpu_model": "RTX 4090", "vram_gb": 24, "cpu_model": "Ryzen 9",
         "cpu_cores": 16, "system_ram_gb": 64, "python_versions": ["3.11"], "hourly_rate": 50,
+        "work_path": "D:\\TensorGrid", "free_disk_gb": 200,
         "auto_accept": auto_accept,
     })
     assert node.status_code == 201, node.text
@@ -26,7 +27,7 @@ def test_researcher_can_launch_a_job_on_a_rented_node(client, db, make_user, log
         "gpu_util_pct": 5, "vram_used_gb": 1, "vram_total_gb": 24, "gpu_temp_c": 45,
         "cpu_util_pct": 6, "ram_used_gb": 4, "ram_total_gb": 64, "simulated": False,
         "gpu_name": "RTX 4090", "cpu_model": "Ryzen 9", "cpu_cores": 16,
-        "storage_gb": 1000, "python_versions": ["3.11"],
+        "work_path": "D:\\TensorGrid", "free_disk_gb": 500, "python_versions": ["3.11"],
     })
     assert response.status_code == 200
 

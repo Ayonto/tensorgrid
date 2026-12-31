@@ -26,12 +26,13 @@ def queue(client, db, make_user, login, monkeypatch):
 
     def book():
         specs = dict(gpu_model="RTX 3060", vram_gb=12, cpu_model="CPU", cpu_cores=6,
-                     system_ram_gb=16, python_versions=["3.11"], hourly_rate=60)
+                     system_ram_gb=16, python_versions=["3.11"], hourly_rate=60,
+                     work_path="D:\\TensorGrid", free_disk_gb=200)
         node = client.post("/nodes", headers=host, json=specs).json()
         agent = {"X-Agent-Key": node["agent_api_key"]}
         report = dict(gpu_name="RTX 3060", vram_total_gb=12, vram_used_gb=1, gpu_util_pct=10,
                       gpu_temp_c=50, cpu_model="CPU", cpu_cores=6, cpu_util_pct=1, ram_total_gb=16,
-                      ram_used_gb=5, storage_gb=500, python_versions=["3.11"], simulated=False)
+                      ram_used_gb=5, work_path="D:\\TensorGrid", free_disk_gb=500, python_versions=["3.11"], simulated=False)
         assert client.post("/agent/heartbeat", headers=agent, json=report).json()["verification_status"] == "verified"
         rental = client.post("/rentals", headers=user, json={"node_id": node["id"], "hours": 1}).json()
         return rental["id"], agent

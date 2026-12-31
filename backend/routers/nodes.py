@@ -58,7 +58,7 @@ def _serialize(node: Node, *, with_key: bool = False, reputation: tuple | None =
         "cpu_model": node.cpu_model,
         "cpu_cores": node.cpu_cores,
         "system_ram_gb": node.system_ram_gb,
-        "storage": node.storage,
+        "free_disk_gb": node.free_disk_gb,
         "python_versions": node.python_versions or [],
         "hourly_rate": float(node.hourly_rate),
         "temperature_limit_c": node.temperature_limit_c,
@@ -77,6 +77,7 @@ def _serialize(node: Node, *, with_key: bool = False, reputation: tuple | None =
     }
     if with_key:
         data["agent_api_key"] = node.agent_api_key
+        data["work_path"] = node.work_path
     return data
 
 
@@ -177,7 +178,8 @@ def register_node(payload: NodeCreate, db: Session = Depends(get_db), host: User
         cpu_model=payload.cpu_model,
         cpu_cores=payload.cpu_cores,
         system_ram_gb=payload.system_ram_gb,
-        storage=payload.storage,
+        work_path=payload.work_path,
+        free_disk_gb=payload.free_disk_gb,
         python_versions=payload.python_versions,
         hourly_rate=payload.hourly_rate,
         temperature_limit_c=payload.temperature_limit_c,
@@ -202,7 +204,7 @@ def update_node(node_id: int, payload: NodeUpdate, db: Session = Depends(get_db)
         raise HTTPException(status_code=403, detail="You can only edit your own nodes.")
     before = registered(node)
     for field, value in payload.model_dump(exclude_unset=True).items():
-        if value is None and field not in ("storage", "temperature_limit_c"):
+        if value is None and field != "temperature_limit_c":
             raise HTTPException(422, f"{field} cannot be null.")
         setattr(node, field, value)
     if before != registered(node):

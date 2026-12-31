@@ -71,27 +71,89 @@ def test_forced_simulation_ignores_the_gpu(monkeypatch):
     assert "storage_gb" not in report and "cpu_cores" not in report
 
 
-def test_real_report_includes_current_inventory_and_work_volume(monkeypatch, tmp_path):
+def test_real_report_includes_current_inventory_and_training_disk(monkeypatch, tmp_path):
     import hardware
     from types import SimpleNamespace
 
     monkeypatch.setattr(metrics, "_run", lambda args: "RTX 3060, 37, 2048, 12288, 55, 551.86\n")
     monkeypatch.setattr(hardware, "cpu_model", lambda: "Ryzen 9 5900X")
     monkeypatch.setattr(hardware.psutil, "cpu_count", lambda logical: 24 if logical else 12)
+    free = [100]
+
     def disk(path):
-        assert os.path.samefile(path, tmp_path)
-        return SimpleNamespace(total=1_000_000_000_000)
+        assert os.path.samefile(path, tmp_path / "future" / "jobs")
+        return SimpleNamespace(free=free[0] * 2**30)
     monkeypatch.setattr(hardware.psutil, "disk_usage", disk)
     monkeypatch.setattr(hardware, "available_python", lambda: ["3.11", "3.13"])
-    sampler = metrics.Sampler(work_dir=tmp_path / "future" / "jobs")
+    chosen = str(tmp_path / "future" / "jobs")
+    sampler = metrics.Sampler(work_path=chosen)
     report = sampler.read()
     assert not report["simulated"] and report["gpu_name"] == "RTX 3060"
     assert report["cpu_cores"] == 12 and report["cpu_model"] == "Ryzen 9 5900X"
-    assert report["storage_gb"] == 1000 and report["python_versions"] == ["3.11", "3.13"]
+    assert report["free_disk_gb"] == 100 and report["work_path"] == chosen and report["python_versions"] == ["3.11", "3.13"]
     monkeypatch.setattr(hardware, "cpu_model", lambda: "Ryzen 9 7900X")
     assert sampler.read()["cpu_model"] == "Ryzen 9 7900X"
-    monkeypatch.setattr(hardware, "volume_gb", lambda work_dir: (_ for _ in ()).throw(OSError()))
-    assert sampler.read()["storage_gb"] is None
+    # A running job uses up space. The report keeps the reading from before it started.
+    free[0], sampler.training = 60, True
+    assert sampler.read()["free_disk_gb"] == 100
+    sampler.training = False
+    assert sampler.read()["free_disk_gb"] == 60
+    monkeypatch.setattr(hardware.psutil, "disk_usage", lambda path: (_ for _ in ()).throw(OSError("unplugged")))
+    report = sampler.read()
+    assert report["free_disk_gb"] is None and "unplugged" in report["work_path_error"]
+
+
+def test_training_folder_problems_are_explained(tmp_path):
+    from hardware import disk, prepare_work_path
+    taken = tmp_path / "file.txt"
+    taken.write_text("x")
+    missing_drive = next((f"{c}:\\jobs" for c in "QWYZ" if not os.path.exists(f"{c}:\\")), None)
+    cases = [(None, "No training folder"), ("jobs", "not a full path"), (str(taken), "cannot be used")]
+    if os.name == "nt":
+        cases += [("/srv/jobs", "not a full path"), (missing_drive, "was not found")]
+    for path, reason in cases:
+        report = disk(path)
+        assert reason in report["work_path_error"] and report["free_disk_gb"] is None, path
+    assert prepare_work_path(str(tmp_path / "new" / "jobs")).is_dir()
+    assert disk(str(tmp_path))["free_disk_gb"] > 0
+
+
+def test_worker_uses_only_the_chosen_folder_and_follows_a_change(tmp_path, monkeypatch):
+    import argparse
+    import agent as worker
+    first, second = tmp_path / "first", tmp_path / "second"
+    used = []
+
+    class Api:
+        path = str(first)
+        jobs = 0
+
+        def config(self):
+            return {"work_path": self.path}
+
+        def heartbeat(self, report):
+            return {"status": "online", "node_id": 1, "report_every_seconds": 0.05, "work_path": self.path}
+
+        def next_job(self):
+            self.jobs += 1
+            return {"id": self.jobs, "name": "job"} if self.jobs <= 2 else None
+
+    def fake_run(api, job, folder):
+        used.append(folder.parent)
+        api.path = str(second)
+        if len(used) == 2:
+            raise KeyboardInterrupt
+
+    api = Api()
+    monkeypatch.setattr(worker, "read_nvidia", lambda: {"gpu_name": "x"})
+    monkeypatch.setattr(worker, "run_job", fake_run)
+    sampler = metrics.Sampler(simulate=True)
+    # The first job switches the folder on the website. Queue the second once the worker has heard of it.
+    real_next = api.next_job
+    api.next_job = lambda: real_next() if not used or sampler.work_path == str(second) else None
+    with pytest.raises(KeyboardInterrupt):
+        worker.serve(api, sampler, argparse.Namespace(api="http://test", key="k", no_jobs=False, simulate=False))
+    assert used == [first.resolve(), second.resolve()]
 
 
 def test_python_discovery_checks_executables_and_ignores_mislabeled_versions(monkeypatch, tmp_path):
@@ -461,3 +523,54 @@ def test_live_checkpoint_versions(tmp_path):
             sync_checkpoints(Drive(), ws, 7, "checkpoints", seen, print)
         assert list(uploads.values()) == [b"first", b"later"]
     assert not ws.root.exists()
+
+
+# ── the reported problem: ordinary training code must not count as a violation ──
+def test_crashing_script_is_failed_with_its_own_error_and_no_violations(tmp_path):
+    p = FakePlatform({"train.py": b"def step():\n    raise ValueError('bad learning rate')\nstep()\n"}, config_path=None)
+    status, _ = run(p, tmp_path)
+    output = "".join(text for _, stream, text in p.logs if stream == "stderr")
+    assert status == "failed" and p.finished == ("failed", 1) and p.violations == []
+    assert "ValueError: bad learning rate" in output and "in step" in output and "guard_boot" not in output
+
+
+def test_one_uncaught_blocked_access_is_one_violation_and_a_failure(tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("private")
+    p = FakePlatform({"train.py": f"open({str(secret)!r})".encode()}, config_path=None)
+    status, _ = run(p, tmp_path)
+    assert status == "failed" and len(p.violations) == 1
+
+
+def test_stopped_job_says_what_was_blocked(tmp_path):
+    secret = tmp_path / "secret.txt"
+    snoop = f"for _ in range(4):\n    try: open({str(secret)!r})\n    except PermissionError: pass\n"
+    p = FakePlatform({"train.py": snoop.encode()}, config_path=None)
+    assert run(p, tmp_path)[0] == "stopped"
+    assert "secret.txt" in p.message and "outside the workspace" in p.message
+
+
+@pytest.mark.parametrize("text,packages,indexes", [
+    ("torch\nnumpy>=2  # maths\n", ["torch", "numpy>=2"], []),
+    ("--index-url https://download.pytorch.org/whl/cu130\ntorch", ["torch"],
+     ["--extra-index-url", "https://download.pytorch.org/whl/cu130"]),
+    ("--extra-index-url=https://download.pytorch.org/whl/cu130/\n-i https://pypi.org/simple\ntorch", ["torch"],
+     ["--extra-index-url", "https://download.pytorch.org/whl/cu130"]),
+])
+def test_requirements(tmp_path, text, packages, indexes):
+    from execution import _requirements
+    (tmp_path / "r.txt").write_text(text)
+    assert _requirements(tmp_path / "r.txt") == (packages, indexes)
+
+
+@pytest.mark.parametrize("line", [
+    "--index-url https://evil.example/simple", "--index-url http://download.pytorch.org/whl/cu130",
+    "--index-url https://download.pytorch.org.evil.example/whl/cu130", "--extra-index-url https://a@evil.example/whl",
+    "--index-url https://download.pytorch.org/whl/../x --target ..", "--find-links https://download.pytorch.org/whl",
+    "torch @ https://evil.example/torch.whl", "-r other.txt", "-e .",
+])
+def test_other_sources_are_refused(tmp_path, line):
+    from execution import _requirements
+    (tmp_path / "r.txt").write_text(line)
+    with pytest.raises(JobError):
+        _requirements(tmp_path / "r.txt")

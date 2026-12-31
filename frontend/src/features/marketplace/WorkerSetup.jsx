@@ -61,7 +61,7 @@ export default function WorkerSetup({ nodeId }) {
     <div className="panel-body">
       <ol>
         <li><strong>Extract the agent</strong>
-          <p>Use the host machine with Python 3.10+ and a working NVIDIA driver.</p>
+          <p>Use the host machine with Python 3.10+ and a working NVIDIA driver. Replace any older copy of the agent.</p>
           <DownloadAgent />
         </li>
         <li><strong>Install dependencies</strong>
@@ -69,7 +69,7 @@ export default function WorkerSetup({ nodeId }) {
           <Command text="python -m pip install -r requirements.txt" />
         </li>
         <li><strong>Connect node #{nodeId}</strong>
-          <p>Run this command and paste the private key at the hidden prompt. Keep the terminal open.</p>
+          <p>Run this command and paste the private key at the hidden prompt. Keep the terminal open. Jobs run in the training folder set under Edit specifications.</p>
           <Command text={workerCommand()} />
           <button type="button" className="btn-link" disabled={busy} onClick={readKey}>
             {copied ? 'Node key copied' : 'Copy node API key'}

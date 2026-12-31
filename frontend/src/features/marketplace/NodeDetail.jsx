@@ -50,7 +50,7 @@ export default function NodeDetail() {
             <div className="grid cols-3">
               <Spec k="CPU cores" v={node.cpu_cores} />
               <Spec k="System RAM" v={`${node.system_ram_gb} GB`} />
-              <Spec k="Storage" v={node.storage} />
+              <Spec k="Free disk" v={node.free_disk_gb ? `${node.free_disk_gb} GB` : '—'} />
             </div>
           </div>
 
@@ -67,7 +67,7 @@ export default function NodeDetail() {
               </li>
               <li className="row gap-sm" style={{ alignItems: 'center' }}>
                 <span className="badge">sandbox</span>
-                <span>Your code runs in an isolated folder — no access to the host's other files (Feature 3)</span>
+                <span>Your code runs in its own folder on the host. Access to the host's other files is blocked and logged (Feature 3)</span>
               </li>
             </ul>
             <p className="help" style={{ marginTop: 12 }}>

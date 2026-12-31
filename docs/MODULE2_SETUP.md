@@ -55,7 +55,7 @@ Sign in with **Developer sign-in → Rafiq Hasan** (a host) and switch the top b
    ```
    The Telemetry page also shows a ready command that goes through the web app
    (`--api http://localhost:5173/api`). Other options: `--simulate`, `--no-jobs` (telemetry only),
-   `--once` (one report, print it, exit), `--work-dir <folder>` (where job folders are made).
+   `--once` (one report, print it, exit). Jobs run in the training folder set for the node on the website.
 6. Stop it with **Ctrl+C**. The node shows **Offline** after 3 missed reports (30 s).
 
 Optional tuning in `backend/.env` (defaults shown):

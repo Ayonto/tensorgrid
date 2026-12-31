@@ -84,14 +84,14 @@ Open the [web app](http://localhost:5173). In the seeded demo, choose **Shahriar
 
 ## Verify a compute node
 
-Restart the API after updating. Startup creates the `node_verifications` table automatically. Keep the existing database and make sure the server can read the adjacent `agent/` directory to build the ZIP. Existing and demo nodes start in **Pending Verification** until a current worker sends a complete, non-simulated report.
+Restart the API after updating. Startup creates the `node_verifications` and `node_training_disks` tables automatically. Keep the existing database and make sure the server can read the adjacent `agent/` directory to build the ZIP. Existing and demo nodes start in **Pending Verification** until a current worker sends a complete, non-simulated report.
 
 1. In **Host → My Nodes**, open the node's verification status and choose **Download worker ZIP**.
 2. Extract the archive on the GPU machine. Follow the [connection instructions](agent/CONNECT.md) using the node's own API key. Replace older workers between rentals.
 3. Review the comparison. For **Mismatch**, select **Review detected values in editor**, check the proposed changes and save. An edit to a resource or **Re-verify** pauses new rentals until the next report. Changes to pricing alone keep verification intact.
 4. Open **Verification history** to inspect previous listings, reports and mismatches. Identical recurring reports share one entry. Researchers see the verification status and advertised specs. The detailed comparison is private to the host.
 
-The worker checks the first NVIDIA GPU, its VRAM, the CPU model and physical cores, system RAM, the total capacity of the job volume, and accessible Python versions. Whole-GiB memory listings allow 0.5 GiB or 2% variation, whichever is greater. Storage uses decimal GB/TB or binary GiB/TiB with a 1% tolerance. If storage is left blank the worker still measures it. Every advertised Python version must be detected.
+The worker checks the first NVIDIA GPU, its VRAM, the CPU model and physical cores, system RAM, accessible Python versions, the host's training folder, and the free space on that folder's drive. Whole-GiB memory listings allow 0.5 GiB or 2% variation, whichever is greater. The drive must have at least the free space the host entered, in the units Windows Explorer shows. While a job runs, the worker reports the free space from before it started. Nodes registered before this feature need a training folder and free disk under **Edit specifications**, plus the current worker ZIP. Every advertised Python version must be detected.
 
 **Verified** means a worker report matched the listing. A host controlling the worker and key can falsify a report. TensorGrid does not perform hardware attestation. New bookings and approvals independently require a recent real report and an available node.
 

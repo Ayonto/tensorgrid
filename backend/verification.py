@@ -5,8 +5,9 @@ from datetime import datetime
 
 from models import NodeVerification
 
-SPEC_FIELDS = ("gpu_model", "vram_gb", "cpu_model", "cpu_cores", "system_ram_gb", "storage", "python_versions")
-INVENTORY_FIELDS = {"cpu_model", "cpu_cores", "storage_gb", "python_versions"}
+SPEC_FIELDS = ("gpu_model", "vram_gb", "cpu_model", "cpu_cores", "system_ram_gb", "work_path",
+               "free_disk_gb", "python_versions")
+INVENTORY_FIELDS = {"cpu_model", "cpu_cores", "work_path", "work_path_error", "free_disk_gb", "python_versions"}
 
 
 def registered(node):
@@ -26,30 +27,23 @@ def _model(raw, gpu=False):
     return "" if name in {"unknown", "n/a", "none", "unavailable"} else name
 
 
-def _capacity(text):
-    """Compare total capacity only. Existing listings can include a drive type."""
-    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([gmt]i?b)(?:\s+(?:nvme|ssd|hdd|sata|m\.2))*\s*",
-                         text, flags=re.I)
-    if not match:
-        return None
-    units = {"mb": .001, "gb": 1, "tb": 1000, "mib": 2**20 / 1e9, "gib": 2**30 / 1e9, "tib": 2**40 / 1e9}
-    return float(match[1]) * units[match[2].lower()]
-
-
 def _matches(field, advertised, actual):
     if field in ("gpu_model", "cpu_model"):
         return _model(advertised, field == "gpu_model") == _model(actual, field == "gpu_model")
     if field in ("vram_gb", "system_ram_gb"):
         # Registration uses whole GiB. Drivers/OS can reserve some memory.
         return math.isclose(advertised, actual, abs_tol=.5, rel_tol=.02)
-    if field == "storage":
-        if not advertised:
-            return True  # Optional at registration. The worker still has to measure it.
-        capacity = _capacity(advertised)
-        return bool(capacity and math.isclose(capacity, actual, rel_tol=.01, abs_tol=.01))
+    if field == "free_disk_gb":
+        # The drive holding the training folder must have at least the promised space.
+        return advertised is not None and actual is not None and actual >= advertised
     if field == "python_versions":
         return bool(advertised) and set(advertised).issubset(actual)
     return advertised == actual
+
+
+def _stable(detected):
+    """Free space moves all the time. Alone, it is not a new verification result."""
+    return detected and {k: v for k, v in detected.items() if k != "free_disk_gb"}
 
 
 def _record(db, node, status, reason, detected=None, mismatches=None):
@@ -57,7 +51,9 @@ def _record(db, node, status, reason, detected=None, mismatches=None):
     previous = node.verification
     if previous:
         if (previous.status == status and previous.reason == reason and
-                previous.registered == specs and previous.detected == detected):
+                previous.registered == specs and _stable(previous.detected) == _stable(detected)):
+            if previous.detected != detected:
+                previous.detected = detected   # keep the free space reading current
             return previous
         previous.current = None
         db.flush()  # release the unique current slot inside the node transaction
@@ -80,9 +76,13 @@ def verify_report(db, node, report):
         return _record(db, node, "pending", "simulated")
     actual = dict(gpu_model=(report.gpu_name or "").strip(), vram_gb=report.vram_total_gb,
                   cpu_model=(report.cpu_model or "").strip(), cpu_cores=report.cpu_cores,
-                  system_ram_gb=report.ram_total_gb, storage=report.storage_gb,
-                  python_versions=report.python_versions)
-    if (not all(actual.values()) or not _model(actual["gpu_model"], True) or
+                  system_ram_gb=report.ram_total_gb, python_versions=report.python_versions,
+                  work_path=(f"Not usable: {report.work_path_error}" if report.work_path_error
+                             else report.work_path),
+                  free_disk_gb=report.free_disk_gb)
+    # Without a usable folder there is no drive to measure. That is a mismatch, not a missing reading.
+    measured = [v for k, v in actual.items() if k != "free_disk_gb"]
+    if (not all(measured) or (report.free_disk_gb is None and not report.work_path_error) or not _model(actual["gpu_model"], True) or
             not _model(actual["cpu_model"])):
         return _record(db, node, "pending", "incomplete", actual)
     mismatches = [field for field, value in registered(node).items()

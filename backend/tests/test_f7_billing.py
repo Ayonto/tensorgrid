@@ -11,7 +11,8 @@ from models import Node, NodeTelemetry, Rental, Transaction, Wallet
 
 REPORT = dict(gpu_util_pct=35, vram_used_gb=1, vram_total_gb=8, gpu_temp_c=42,
               cpu_util_pct=6, ram_used_gb=4, ram_total_gb=16, simulated=False)
-INVENTORY = dict(gpu_name="RTX", cpu_model="CPU", cpu_cores=8, storage_gb=500, python_versions=["3.11"])
+INVENTORY = dict(gpu_name="RTX", cpu_model="CPU", cpu_cores=8, work_path="D:\\TensorGrid",
+                 free_disk_gb=500, python_versions=["3.11"])
 
 
 @pytest.fixture
@@ -21,7 +22,8 @@ def market(make_user, login, db, client):
     wallet = db.query(Wallet).filter_by(user_id=owner).one()
     wallet.balance = 1000
     node = Node(host_id=host, gpu_model="RTX", vram_gb=8, cpu_model="CPU", cpu_cores=8,
-                system_ram_gb=16, hourly_rate=100, agent_api_key="f7-agent", python_versions=["3.11"])
+                system_ram_gb=16, hourly_rate=100, agent_api_key="f7-agent", python_versions=["3.11"],
+                work_path="D:\\TensorGrid", free_disk_gb=200)
     db.add(node)
     db.commit()
     agent = {"X-Agent-Key": "f7-agent"}
@@ -266,7 +268,8 @@ def race(*operations):
 def test_simultaneous_holds_cannot_spend_same_balance(client, db, market):
     owner, host, node, agent = market
     second = Node(host_id=db.get(Node, node).host_id, gpu_model="GPU", cpu_model="CPU", cpu_cores=4,
-                  vram_gb=8, system_ram_gb=16, hourly_rate=100, agent_api_key="second", python_versions=["3.11"])
+                  vram_gb=8, system_ram_gb=16, hourly_rate=100, agent_api_key="second", python_versions=["3.11"],
+                  work_path="D:\\TensorGrid", free_disk_gb=200)
     db.add(second)
     db.commit()
     second_id = second.id

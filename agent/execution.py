@@ -100,6 +100,45 @@ def _interrupt(process):
     process.wait()
 
 
+class _ProcessTree:
+    """Make sure no worker process outlives the job, even if its parent already exited."""
+
+    def __init__(self, process):
+        self.process, self.job = process, None
+        if os.name != "nt":
+            return
+        import ctypes
+        from ctypes import wintypes
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        self.kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        self.kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        self.kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                        wintypes.DWORD]
+        self.kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        self.kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.job = self.kernel.CreateJobObjectW(None, None)
+        if self.job:
+            # JOBOBJECT_EXTENDED_LIMIT_INFORMATION with KILL_ON_JOB_CLOSE: training also ends
+            # when the agent itself is killed.
+            size = 144 if ctypes.sizeof(ctypes.c_void_p) == 8 else 112
+            limits = ctypes.create_string_buffer(size)
+            ctypes.c_uint32.from_buffer(limits, 16).value = 0x2000
+            self.kernel.SetInformationJobObject(self.job, 9, limits, size)
+            self.kernel.AssignProcessToJobObject(self.job, int(process._handle))
+
+    def close(self):
+        if self.job:
+            self.kernel.TerminateJobObject(self.job, 1)
+            self.kernel.CloseHandle(self.job)
+            self.job = None
+        elif os.name != "nt":
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
 def supervise(command, cwd, env, check, emit, timeout=None):
     """Drain both pipes independently so a blocked log upload cannot delay cancellation."""
     check()
@@ -109,6 +148,7 @@ def supervise(command, cwd, env, check, emit, timeout=None):
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         start_new_session=os.name != "nt",
     )
+    tree = _ProcessTree(process)
     failures = []
     pending = {"stdout": "", "stderr": ""}
     lock = threading.Lock()
@@ -161,6 +201,7 @@ def supervise(command, cwd, env, check, emit, timeout=None):
     finally:
         done.set()
         _interrupt(process)
+        tree.close()                 # before joining: a leftover worker would keep the pipes open
         for reader in readers:
             reader.join()
     if failures:
@@ -188,11 +229,23 @@ def _interpreter(version):
 
 
 def _requirements(path):
-    """Only install named wheels. Never run build scripts or interpret pip options from Drive."""
-    packages = []
+    """Only install named wheels. Never run build scripts or interpret pip options from Drive.
+
+    The one exception is PyTorch's own package index, which has the CUDA builds:
+    on Windows the PyPI build of torch cannot use the GPU.
+    """
+    packages, indexes = [], []
     for number, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
         if not line:
+            continue
+        if option := re.fullmatch(r"(?:-i|--index-url|--extra-index-url)(?:\s+|=)(\S+)", line):
+            url = option[1].rstrip("/")
+            if re.fullmatch(r"https://download\.pytorch\.org/whl(/[a-z0-9.]+)?", url):
+                indexes += ["--extra-index-url", url]
+            elif url != "https://pypi.org/simple":
+                raise JobError(f"Invalid dependency index on line {number}. "
+                               "Only https://download.pytorch.org/whl/... is supported.")
             continue
         try:
             package = Requirement(line)
@@ -201,7 +254,7 @@ def _requirements(path):
         if package.url:
             raise JobError(f"Dependency URLs are not supported (line {number}).")
         packages.append(str(package))
-    return packages
+    return packages, indexes
 
 
 def prepare(ws, version, dependency_file, check, emit):
@@ -219,11 +272,15 @@ def prepare(ws, version, dependency_file, check, emit):
         raise JobError(f"Could not create the Python {version} environment.")
     python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if dependency_file:
-        packages = _requirements(ws.resolve(dependency_file, "dependencies"))
+        packages, indexes = _requirements(ws.resolve(dependency_file, "dependencies"))
         if packages:
+            if os.name == "nt" and not indexes and any(Requirement(p).name.lower() == "torch" for p in packages):
+                emit("worker", "Note: this installs the CPU-only build of PyTorch. To train on the GPU, add a line "
+                               "such as --index-url https://download.pytorch.org/whl/<cuda version> "
+                               f"to {dependency_file} (see pytorch.org/get-started).\n")
             install = [sys.executable, "-I", "-m", "pip", "--isolated", "--python", str(python),
                        "--disable-pip-version-check", "install", "--no-input", "--no-cache-dir",
-                       "--only-binary=:all:", "--no-compile", *packages]
+                       "--only-binary=:all:", "--no-compile", *indexes, *packages]
             if supervise(install, tmp, env, check, emit):
                 raise JobError("Dependency installation failed. Check the package versions and available wheels.")
     return str(python)

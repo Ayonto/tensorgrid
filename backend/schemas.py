@@ -17,13 +17,38 @@ def _python_versions(v: list[str] | None) -> list[str] | None:
     return sorted(clean, key=lambda x: int(x.split(".")[1]))
 
 
+def _work_path(v: str | None) -> str | None:
+    """A full folder path on the host's machine, which may run Windows or Linux."""
+    if v is None:
+        return None
+    v = v.strip().strip('"').strip()               # Explorer's "Copy as path" adds quotes
+    windows = re.match(r"[A-Za-z]:(?=[\\/]|$)", v)
+    if not windows and not v.startswith("/"):
+        raise ValueError("Enter a full folder path, such as D:\\TensorGrid or /srv/tensorgrid.")
+    parts = [p for p in re.split(r"[\\/]" if windows else "/", v[2:] if windows else v) if p]
+    if ".." in parts or "." in parts:
+        raise ValueError("The training folder cannot contain '.' or '..'.")
+    if any(ord(c) < 32 for c in v):
+        raise ValueError("The training folder contains characters that are not allowed.")
+    if windows:
+        if any(re.search(r'[<>:"|?*]', p) or p != p.strip() or p.endswith(".") for p in parts):
+            raise ValueError("The training folder contains characters that Windows does not allow.")
+        v = v[0].upper() + ":\\" + "\\".join(parts)
+        if len(v) > 60:
+            raise ValueError("Use a training folder of at most 60 characters. Longer paths break "
+                             "package installation on Windows.")
+        return v
+    return "/" + "/".join(parts)
+
+
 class NodeCreate(BaseModel):
     gpu_model: str = Field(min_length=2, max_length=100)
     vram_gb: int = Field(gt=0, le=256)
     cpu_model: str = Field(min_length=2, max_length=100)
     cpu_cores: int = Field(gt=0, le=512)
     system_ram_gb: int = Field(gt=0, le=4096)
-    storage: str | None = Field(default=None, max_length=100)
+    work_path: str = Field(min_length=1, max_length=255, description="Folder on the host where jobs run")
+    free_disk_gb: int = Field(gt=0, le=1_000_000, description="Free space offered on that folder's drive")
     python_versions: list[str] = Field(min_length=1, max_length=10)
     hourly_rate: Decimal = Field(gt=0, le=100000, decimal_places=2, description="BDT per hour")
     temperature_limit_c: int | None = Field(default=None, ge=50, le=100)
@@ -31,6 +56,7 @@ class NodeCreate(BaseModel):
     auto_accept: bool = True
 
     _py = field_validator("python_versions")(_python_versions)
+    _path = field_validator("work_path")(_work_path)
 
 
 class NodeUpdate(BaseModel):
@@ -39,7 +65,8 @@ class NodeUpdate(BaseModel):
     cpu_model: str | None = Field(default=None, min_length=2, max_length=100)
     cpu_cores: int | None = Field(default=None, gt=0, le=512)
     system_ram_gb: int | None = Field(default=None, gt=0, le=4096)
-    storage: str | None = Field(default=None, max_length=100)
+    work_path: str | None = Field(default=None, min_length=1, max_length=255)
+    free_disk_gb: int | None = Field(default=None, gt=0, le=1_000_000)
     python_versions: list[str] | None = Field(default=None, min_length=1, max_length=10)
     hourly_rate: Decimal | None = Field(default=None, gt=0, le=100000, decimal_places=2)
     temperature_limit_c: int | None = Field(default=None, ge=50, le=100)
@@ -47,6 +74,7 @@ class NodeUpdate(BaseModel):
     auto_accept: bool | None = None
 
     _py = field_validator("python_versions")(_python_versions)
+    _path = field_validator("work_path")(_work_path)
 
 
 class NodePublic(BaseModel):
@@ -58,7 +86,7 @@ class NodePublic(BaseModel):
     cpu_model: str
     cpu_cores: int
     system_ram_gb: int
-    storage: str | None = None
+    free_disk_gb: int | None = None
     python_versions: list[str]
     hourly_rate: float
     temperature_limit_c: int | None = None
@@ -77,8 +105,9 @@ class NodePublic(BaseModel):
 
 
 class NodeOwner(NodePublic):
-    """Node view for its host — adds the private worker-agent key."""
+    """Node view for its host — adds the private worker-agent key and training folder."""
     agent_api_key: str | None = None
+    work_path: str | None = None
 
 
 # ───────────────────────── F8 · Jobs ─────────────────────────
@@ -404,7 +433,9 @@ class HeartbeatIn(BaseModel):
     # Older agents may continue sending telemetry, but cannot verify a listing.
     cpu_model: str | None = Field(default=None, max_length=200)
     cpu_cores: int | None = Field(default=None, ge=1, le=4096, strict=True)
-    storage_gb: float | None = Field(default=None, gt=0, le=1_000_000_000, allow_inf_nan=False)
+    work_path: str | None = Field(default=None, max_length=255)
+    work_path_error: str | None = Field(default=None, max_length=200)
+    free_disk_gb: float | None = Field(default=None, ge=0, le=1_000_000_000, allow_inf_nan=False)
     python_versions: list[str] | None = Field(default=None, max_length=64)
 
     cuda_version: str | None = Field(default=None, max_length=20)

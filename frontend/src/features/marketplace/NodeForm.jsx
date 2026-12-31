@@ -7,7 +7,7 @@ const PY_VERSIONS = ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15
 const GPUS = ['RTX 4090', 'RTX 4080', 'RTX 4070 Ti', 'RTX 3090', 'RTX 3080', 'RTX 3060', 'RTX A5000', 'RTX A6000',
   'A100 40GB', 'Tesla T4', 'GTX 1080 Ti']
 const EMPTY = {
-  gpu_model: '', vram_gb: '', cpu_model: '', cpu_cores: '', system_ram_gb: '', storage: '',
+  gpu_model: '', vram_gb: '', cpu_model: '', cpu_cores: '', system_ram_gb: '', work_path: '', free_disk_gb: '',
   python_versions: ['3.10', '3.11'], hourly_rate: '', temperature_limit_c: '83', accept_new_rentals: true, auto_accept: true,
 }
 
@@ -22,6 +22,10 @@ function validate(v) {
   int('vram_gb', 256, 'VRAM')
   int('cpu_cores', 512, 'CPU cores')
   int('system_ram_gb', 4096, 'System RAM')
+  int('free_disk_gb', 1000000, 'Free disk')
+  if (!/^\s*"?([A-Za-z]:([\\/]|\s*"?$)|\/)/.test(v.work_path)) {
+    e.work_path = 'Enter a full folder path, such as D:\\TensorGrid or /srv/tensorgrid.'
+  }
   const rate = Number(v.hourly_rate)
   if (!/^\d+(\.\d{1,2})?$/.test(v.hourly_rate) || rate <= 0 || rate > 100000) {
     e.hourly_rate = 'Enter ৳0.01 to ৳100,000 with up to two decimal places.'
@@ -35,7 +39,8 @@ function validate(v) {
 
 function toPayload(v) {
   return {
-    gpu_model: v.gpu_model.trim(), cpu_model: v.cpu_model.trim(), storage: v.storage.trim() || null,
+    gpu_model: v.gpu_model.trim(), cpu_model: v.cpu_model.trim(), work_path: v.work_path.trim(),
+    free_disk_gb: Number(v.free_disk_gb),
     vram_gb: Number(v.vram_gb), cpu_cores: Number(v.cpu_cores), system_ram_gb: Number(v.system_ram_gb),
     hourly_rate: Number(v.hourly_rate),
     temperature_limit_c: v.temperature_limit_c === '' ? null : Number(v.temperature_limit_c),
@@ -71,12 +76,14 @@ export default function NodeForm() {
       const values = {
         ...EMPTY, ...Object.fromEntries(Object.entries(n).map(([k, x]) => [k, x == null ? '' : x])),
         vram_gb: String(n.vram_gb), cpu_cores: String(n.cpu_cores), system_ram_gb: String(n.system_ram_gb),
+        free_disk_gb: n.free_disk_gb == null ? '' : String(n.free_disk_gb),
         hourly_rate: String(n.hourly_rate), temperature_limit_c: n.temperature_limit_c == null ? '' : String(n.temperature_limit_c),
       }
       if (correction) {
         for (const field of fields) {
           const value = correction[field]
-          if (field === 'storage') values.storage = value + ' GB'
+          if (field === 'work_path' || value == null) continue   // only the host can choose the folder
+          if (field === 'free_disk_gb') values.free_disk_gb = String(Math.floor(value))
           else if (field === 'python_versions') values.python_versions = value
           else if (typeof value === 'number') values[field] = String(Math.round(value))
           else values[field] = value
@@ -157,9 +164,19 @@ export default function NodeForm() {
             <Field label="System RAM (GB)" error={errors.system_ram_gb}>
               <input className={inputCls('system_ram_gb')} type="number" min="1" value={v.system_ram_gb} onChange={set('system_ram_gb')} />
             </Field>
-            <Field label="Storage">
-              <input className="input" value={v.storage} onChange={set('storage')} placeholder="e.g. 1 TB NVMe" maxLength={100} />
-              <div className="help">Total worker volume capacity in GB or TB. Leave blank to omit this claim.</div>
+          </div>
+          <div className="divider" />
+          <div className="section-title">Training location</div>
+          <div className="grid cols-2">
+            <Field label="Training folder" error={errors.work_path}>
+              <input className={`${inputCls('work_path')} mono`} value={v.work_path} onChange={set('work_path')}
+                placeholder="e.g. D:\TensorGrid" maxLength={255} spellCheck={false} aria-label="Training folder" />
+              <div className="help">Jobs on this machine run only inside this folder. The worker creates it if needed. Only you can see it.</div>
+            </Field>
+            <Field label="Free disk for training (GB)" error={errors.free_disk_gb}>
+              <input className={inputCls('free_disk_gb')} type="number" min="1" value={v.free_disk_gb}
+                onChange={set('free_disk_gb')} placeholder="e.g. 200" aria-label="Free disk for training in GB" />
+              <div className="help">Verification checks that this folder's drive has at least this much free.</div>
             </Field>
           </div>
           <div className="divider" />
@@ -213,7 +230,7 @@ export default function NodeForm() {
           ) : (
             <p className="muted" style={{ fontSize: 13, margin: 0 }}>An API key is generated when you save. Run the agent on this machine to bring the node online.</p>
           )}
-          <div className="empty-note">New rentals require a verified listing. Changing the hardware or Python versions triggers a new check.</div>
+          <div className="empty-note">New rentals require a verified listing. Changing the hardware, training location or Python versions triggers a new check.</div>
           <div className="divider" style={{ margin: 0 }} />
           <button className="btn btn-primary btn-block" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save changes' : 'Save node'}</button>
           <Link className="btn btn-ghost btn-block" to={fromCheck ? checkUrl : '/host/nodes'}>{fromCheck ? 'Cancel' : editing ? 'Back to My Nodes' : 'Cancel'}</Link>

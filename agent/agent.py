@@ -8,6 +8,8 @@
 
 The node key is on the host's Telemetry page (and My Nodes).
 
+Jobs run only in the training folder the host entered for the node on the website.
+
 Every few seconds the agent reports GPU / VRAM / CPU / RAM usage and GPU
 temperature; the platform turns these into the node's state (online / busy /
 throttled / offline). When a job is queued on the node the agent:
@@ -35,6 +37,7 @@ import urllib.request
 from pathlib import Path
 
 from execution import Cancelled, Control, JobError, prepare
+from hardware import prepare_work_path
 from metrics import Sampler, read_nvidia
 from recovery import RecoveryCopy, recover_pending, worker_directory
 from sandbox import JobWorkspace, PathViolation, _is_link, cleanup_stale, is_inside
@@ -83,6 +86,9 @@ class Platform:
 
     def heartbeat(self, report: dict) -> dict:
         return self._call("POST", "/agent/heartbeat", body=report)
+
+    def config(self) -> dict:
+        return self._call("GET", "/agent/config")
 
     def next_job(self) -> dict | None:
         return self._call("GET", "/agent/jobs/next", params={"protocol": 2})["job"]
@@ -288,7 +294,8 @@ def _execute(api, job, ws, control, emit, say, timeout):
         # A training script can independently exit with the F3 guard's exit code.
         if result.stopped and ws.should_stop:
             status = "stopped"
-            message = "Stopped after repeated workspace violations."
+            last = ws.violations[-1]
+            message = f"Stopped after repeated workspace violations. Last one: {last['attempted_path']} ({last['reason']})."
     except Cancelled as exc:
         status, code, message = exc.status, None, str(exc)
     finally:
@@ -358,6 +365,10 @@ def heartbeats(api: Platform, sampler: Sampler, every: list, stop: threading.Eve
             r = api.heartbeat(sampler.read())
             every[0] = r.get("report_every_seconds", every[0])
             sampler.set_simulated_vram(r.get("vram_gb"))
+            moved = r.get("work_path", sampler.work_path) != sampler.work_path
+            if moved:
+                sampler.work_path = r["work_path"]
+                log(f"training folder is now {sampler.work_path}")
             state = (r["status"], r.get("verification_status"), r.get("mismatched_fields"))
             if state != last:
                 info = f", hardware {state[1]}" if state[1] else ""
@@ -365,6 +376,8 @@ def heartbeats(api: Platform, sampler: Sampler, every: list, stop: threading.Eve
                     info += " (" + ", ".join(state[2]) + ")"
                 log(f"node #{r['node_id']} is {r['status']}{info}")
                 last = state
+            if moved:
+                continue                       # report the new folder and its free space right away
         except ApiError as e:
             log(f"report refused: {e.detail}")
             if e.status == 401:
@@ -384,8 +397,7 @@ def main(argv=None) -> int:
     ap.add_argument("--key", default=os.getenv("TG_AGENT_KEY"), help="the node's worker-agent key")
     ap.add_argument("--prompt-key", action="store_true", help="read the node key without echoing it")
     ap.add_argument("--api", default=os.getenv("TG_API", "http://localhost:8000"), help="TensorGrid API URL")
-    ap.add_argument("--work-dir", default=str(Path(tempfile.gettempdir()) / "tensorgrid-agent"),
-                    help="where isolated job folders are created")
+    ap.add_argument("--work-dir", help=argparse.SUPPRESS)      # replaced by the folder set on the website
     ap.add_argument("--simulate", action="store_true", help="simulate GPU values (labelled as simulated)")
     ap.add_argument("--no-jobs", action="store_true", help="only report telemetry, never take jobs")
     ap.add_argument("--once", action="store_true", help="send one report, print it and exit")
@@ -395,8 +407,16 @@ def main(argv=None) -> int:
     if not args.key:
         ap.error("--key is required (copy it from Telemetry or My Nodes)")
 
-    api, sampler = Platform(args.api, args.key), Sampler(simulate=args.simulate, work_dir=args.work_dir)
+    if args.work_dir:
+        log("--work-dir is ignored. Set the training folder on the website: My Nodes > Edit.")
+
+    api, sampler = Platform(args.api, args.key), Sampler(simulate=args.simulate)
     if args.once:
+        try:
+            sampler.work_path = api.config()["work_path"]
+        except ApiError as e:
+            print(f"refused: {e.detail}")
+            return 1
         report = sampler.read()
         print(json.dumps(report, indent=2))
         try:
@@ -407,47 +427,84 @@ def main(argv=None) -> int:
         return 0
 
     try:
-        with worker_directory(args.work_dir, args.api, args.key) as folder:
-            return serve(api, sampler, args, folder)
-    except OSError as exc:
-        log(f"Check the work directory and whether this worker is already running: {exc}")
-        return 1
-
-
-def serve(api, sampler, args, folder):
-    # A crash can leave a checkpoint in the old sandbox. Rescue it before cleanup.
-    recover_pending(api, folder, log)
-    removed = cleanup_stale(folder)
-    log(f"TensorGrid agent -> {args.api}  ({'simulated GPU' if sampler.simulate else 'reading this machine'})")
-    if removed:
-        log(f"removed {len(removed)} leftover job folder(s) from an earlier run")
-    stop, every = threading.Event(), [10]
-    sample_now = threading.Event()
-    threading.Thread(target=heartbeats, args=(api, sampler, every, stop, sample_now), daemon=True).start()
-    retry_at = time.monotonic() + 30
-    check_next = False
-    try:
-        while not stop.wait(0 if check_next else every[0]):
-            check_next = False
-            if time.monotonic() >= retry_at:
-                recover_pending(api, folder, log)
-                retry_at = time.monotonic() + 30
-            if args.no_jobs or args.simulate or not read_nvidia():
-                continue
-            try:
-                job = api.next_job()
-            except (ApiError, OSError):
-                continue                       # the heartbeat thread already reports connection problems
-            if job:
-                # Short jobs can finish before the next scheduled F5 heartbeat.
-                sample_now.set()
-                run_job(api, job, folder)
-                # Recheck the server queue immediately after sync. It may now be paused or closed.
-                check_next = True
+        return serve(api, sampler, args)
     except KeyboardInterrupt:
         log("stopping")
         return 0
+
+
+def serve(api, sampler, args):
+    log(f"TensorGrid agent -> {args.api}  ({'simulated GPU' if sampler.simulate else 'reading this machine'})")
+    stop, every, sample_now = threading.Event(), [10], threading.Event()
+    problem = None
+    while True:                                # the first report must already name the right folder
+        try:
+            sampler.work_path = api.config()["work_path"]
+            break
+        except (ApiError, OSError) as exc:
+            if isinstance(exc, ApiError) and exc.status == 401:
+                log(f"refused: {exc.detail}")
+                return 1
+            if str(exc) != problem:
+                problem = str(exc)
+                log(f"could not read this node's settings ({problem}); retrying")
+            time.sleep(5)
+    threading.Thread(target=heartbeats, args=(api, sampler, every, stop, sample_now), daemon=True).start()
+
+    problem = None
+    while not stop.is_set():
+        chosen, opened = sampler.work_path, False
+        try:
+            folder = prepare_work_path(chosen)
+            with worker_directory(folder, args.api, args.key) as base:
+                opened, problem = True, None
+                log(f"training folder: {folder}")
+                take_jobs(api, sampler, args, base, chosen, stop, every, sample_now)
+        except (ValueError, OSError) as exc:
+            if isinstance(exc, OSError) and not opened:
+                log(f"Another worker for this node is already using {chosen}: {exc}")
+                return 1
+            if str(exc) != problem:
+                problem = str(exc)
+                log(f"no jobs will run: {problem}")
+            stop.wait(every[0])
     return 1                                   # the loop only ends by itself when the key is refused
+
+
+def take_jobs(api, sampler, args, folder, chosen, stop, every, sample_now):
+    """Run queued jobs in `folder` until the agent stops or the host picks another folder."""
+    # A crash can leave a checkpoint in the old sandbox. Rescue it before cleanup.
+    recover_pending(api, folder, log)
+    removed = cleanup_stale(folder)
+    if removed:
+        log(f"removed {len(removed)} leftover job folder(s) from an earlier run")
+    retry_at = time.monotonic() + 30
+    check_next = False
+    while not stop.wait(0 if check_next else every[0]):
+        check_next = False
+        if time.monotonic() >= retry_at:
+            recover_pending(api, folder, log)
+            retry_at = time.monotonic() + 30
+        if sampler.work_path != chosen:
+            if list(folder.glob("pending-*.json")):
+                continue                       # deliver the last checkpoint before leaving this folder
+            return
+        if args.no_jobs or args.simulate or not read_nvidia():
+            continue
+        try:
+            job = api.next_job()
+        except (ApiError, OSError):
+            continue                           # the heartbeat thread already reports connection problems
+        if job:
+            # Short jobs can finish before the next scheduled F5 heartbeat.
+            sampler.training = True
+            sample_now.set()
+            try:
+                run_job(api, job, folder)
+            finally:
+                sampler.training = False
+            # Recheck the server queue immediately after sync. It may now be paused or closed.
+            check_next = True
 
 
 if __name__ == "__main__":

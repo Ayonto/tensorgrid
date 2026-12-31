@@ -139,7 +139,7 @@ class Node(Base):
     cpu_model = Column(String(100), nullable=False)
     cpu_cores = Column(Integer, nullable=False)
     system_ram_gb = Column(Integer, nullable=False)
-    storage = Column(String(100), nullable=True)
+    storage = Column(String(100), nullable=True)    # old free-text label, replaced by free_disk_gb
     python_versions = Column(JSON, nullable=False, default=list)
     hourly_rate = Column(Numeric(12, 2), nullable=False)
     temperature_limit_c = Column(Integer, nullable=True)
@@ -156,6 +156,8 @@ class Node(Base):
     host = relationship("User", back_populates="nodes", foreign_keys=[host_id])
     booking_policy = relationship("NodeBookingPolicy", uselist=False, lazy="selectin",
                                   cascade="all, delete-orphan")
+    training_disk = relationship("NodeTrainingDisk", uselist=False, lazy="selectin",
+                                 cascade="all, delete-orphan")
     verification = relationship(
         "NodeVerification", uselist=False, lazy="selectin", viewonly=True,
         primaryjoin="and_(Node.id == NodeVerification.node_id, NodeVerification.current == True)",
@@ -176,6 +178,28 @@ class Node(Base):
                 self.booking_policy = NodeBookingPolicy(auto_accept=False)
         else:
             self.booking_policy.auto_accept = enabled
+
+
+    def _set_disk(self, field, value):
+        if self.training_disk is None:
+            self.training_disk = NodeTrainingDisk()
+        setattr(self.training_disk, field, value)
+
+    @property
+    def work_path(self):
+        return self.training_disk.work_path if self.training_disk else None
+
+    @work_path.setter
+    def work_path(self, value):
+        self._set_disk("work_path", value)
+
+    @property
+    def free_disk_gb(self):
+        return self.training_disk.free_disk_gb if self.training_disk else None
+
+    @free_disk_gb.setter
+    def free_disk_gb(self, value):
+        self._set_disk("free_disk_gb", value)
 
 
 class NodeVerification(Base):
@@ -200,6 +224,19 @@ class NodeBookingPolicy(Base):
 
     node_id = Column(Integer, ForeignKey("nodes.id"), primary_key=True)
     auto_accept = Column(Boolean, nullable=False)
+
+
+class NodeTrainingDisk(Base):
+    """Where jobs run on the host's machine, and how much free space the host promises there.
+
+    A separate table, so an existing database needs no migration. A node without a row
+    cannot be verified until its host fills this in.
+    """
+    __tablename__ = "node_training_disks"
+
+    node_id = Column(Integer, ForeignKey("nodes.id"), primary_key=True)
+    work_path = Column(String(255), nullable=True)      # private to the host
+    free_disk_gb = Column(Integer, nullable=True)
 
 
 class Rental(Base):

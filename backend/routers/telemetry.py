@@ -58,6 +58,11 @@ def _timing() -> dict:
 
 
 # ─────────────── worker agent (X-Agent-Key) ───────────────
+@router.get("/agent/config", summary="[worker agent] Read the settings the host chose for this node")
+def agent_config(node: Node = Depends(get_agent_node)):
+    return {"node_id": node.id, "work_path": node.work_path}
+
+
 @router.post("/agent/heartbeat", summary="[worker agent] Report hardware usage; returns the node's state")
 def heartbeat(payload: HeartbeatIn, db: Session = Depends(get_db), node: Node = Depends(get_agent_node)):
     key = node.agent_api_key
@@ -81,7 +86,7 @@ def heartbeat(payload: HeartbeatIn, db: Session = Depends(get_db), node: Node = 
     db.commit()
     return {"node_id": node.id, "status": node.status, "verification_status": check.status,
             "mismatched_fields": check.mismatched_fields, "temperature_limit_c": node.temperature_limit_c,
-            "vram_gb": node.vram_gb, **_timing()}
+            "vram_gb": node.vram_gb, "work_path": node.work_path, **_timing()}
 
 
 @router.get("/agent/jobs/next", summary="[worker agent] Take the next job queued on this node")

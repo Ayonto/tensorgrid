@@ -56,7 +56,7 @@ curl http://localhost:1399/nodes/mine -H "X-User-Id: 3"
 ```json
 {
   "gpu_model": "RTX 4090", "vram_gb": 24, "cpu_model": "Ryzen 9 5900X",
-  "cpu_cores": 16, "system_ram_gb": 64, "storage": "1 TB NVMe",
+  "cpu_cores": 16, "system_ram_gb": 64, "work_path": "D:\\TensorGrid", "free_disk_gb": 200,
   "python_versions": ["3.10", "3.11", "3.12"], "hourly_rate": 95,
   "temperature_limit_c": 83, "accept_new_rentals": true
 }
@@ -64,7 +64,7 @@ curl http://localhost:1399/nodes/mine -H "X-User-Id: 3"
 ```bash
 curl -X POST http://localhost:1399/nodes \
   -H "X-User-Id: 3" -H "Content-Type: application/json" \
-  -d '{"gpu_model":"RTX 4090","vram_gb":24,"cpu_model":"Ryzen 9 5900X","cpu_cores":16,"system_ram_gb":64,"storage":"1 TB NVMe","python_versions":["3.10","3.11","3.12"],"hourly_rate":95,"temperature_limit_c":83}'
+  -d '{"gpu_model":"RTX 4090","vram_gb":24,"cpu_model":"Ryzen 9 5900X","cpu_cores":16,"system_ram_gb":64,"work_path":"D:\\TensorGrid","free_disk_gb":200,"python_versions":["3.10","3.11","3.12"],"hourly_rate":95,"temperature_limit_c":83}'
 ```
 Response includes the generated `agent_api_key`; node starts `offline` until the worker agent's first heartbeat.
 

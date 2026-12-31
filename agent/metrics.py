@@ -73,8 +73,10 @@ class SimulatedGpu:
 class Sampler:
     """Builds one heartbeat report (the body of POST /agent/heartbeat)."""
 
-    def __init__(self, simulate: bool = False, seed: int | None = None, work_dir=None):
-        self.work_dir = work_dir
+    def __init__(self, simulate: bool = False, seed: int | None = None, work_path: str | None = None):
+        self.work_path = work_path           # chosen by the host on the website
+        self.training = False
+        self.last_disk = None
         self.simulate = simulate
         self.fake = SimulatedGpu(seed=seed)
         self.rng = random.Random(seed)
@@ -86,6 +88,14 @@ class Sampler:
         """Simulate the VRAM the host listed for the node (sent back by the platform)."""
         if gb:
             self.fake.vram_total_gb = float(gb)
+
+    def _disk(self) -> dict:
+        """A running job fills the drive it was promised, so report the space from before it started."""
+        from hardware import disk
+        held = self.last_disk
+        if not (self.training and held and held["work_path"] == self.work_path and held["free_disk_gb"]):
+            held = self.last_disk = disk(self.work_path)
+        return held
 
     def _host(self) -> tuple[float, float, float, bool]:
         if psutil is None:
@@ -102,7 +112,7 @@ class Sampler:
         hardware = {}
         if not (gpu_simulated or host_simulated):
             from hardware import inventory
-            hardware = inventory(self.work_dir)
+            hardware = {**inventory(), **self._disk()}
         return {
             **hardware,
             "gpu_util_pct": gpu["gpu_util_pct"], "vram_used_gb": gpu["vram_used_gb"],

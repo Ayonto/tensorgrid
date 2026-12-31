@@ -1,4 +1,7 @@
-"""Inventory for the node's worker. Never send a hostname, path or serial number."""
+"""Inventory for the node's worker. Never send a hostname or serial number.
+
+The only path reported is the training folder the host entered for this node.
+"""
 import os
 from pathlib import Path
 import platform
@@ -39,12 +42,27 @@ def cpu_model():
     return None  # An architecture string is not a CPU model.
 
 
-def volume_gb(work_dir):
-    # The agent may be started before its work directory exists.
-    path = Path(work_dir or tempfile.gettempdir()).expanduser().resolve()
-    while not path.exists() and path != path.parent:
-        path = path.parent
-    return round(psutil.disk_usage(str(path)).total / 1_000_000_000, 2) or None
+def prepare_work_path(work_path):
+    """Create the folder the host chose, or raise ValueError with a reason the host can act on."""
+    if not work_path:
+        raise ValueError("No training folder is set for this node")
+    folder = Path(work_path)
+    if not folder.is_absolute():
+        raise ValueError("This is not a full path on this computer")
+    if not Path(folder.anchor).exists():
+        raise ValueError(f"Drive {folder.anchor} was not found on this computer")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+    except OSError as exc:
+        raise ValueError(f"The training folder cannot be used: {exc.strerror or exc}") from exc
+    return folder
+
+
+def free_disk_gb(folder):
+    """Free space on the drive that holds the training folder, in the units Windows and df -h show."""
+    return round(psutil.disk_usage(str(folder)).free / 2**30, 1)
 
 
 def available_python():
@@ -79,10 +97,18 @@ def available_python():
     return sorted(versions, key=lambda v: int(v.split(".")[1]))
 
 
-def inventory(work_dir):
+def disk(work_path):
+    try:
+        folder = prepare_work_path(work_path)
+        return {"work_path": work_path, "work_path_error": None, "free_disk_gb": free_disk_gb(folder)}
+    except (ValueError, OSError) as exc:
+        return {"work_path": work_path, "work_path_error": str(exc)[:200], "free_disk_gb": None}
+
+
+def inventory():
     data = {}
     for name, probe in (("cpu_model", cpu_model), ("cpu_cores", lambda: psutil.cpu_count(logical=False)),
-                        ("storage_gb", lambda: volume_gb(work_dir)), ("python_versions", available_python)):
+                        ("python_versions", available_python)):
         try:
             data[name] = probe()
         except (OSError, ValueError, RuntimeError, psutil.Error):

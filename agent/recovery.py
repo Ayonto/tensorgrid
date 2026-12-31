@@ -12,8 +12,9 @@ from sandbox import JobWorkspace, PathViolation, _is_link, is_inside
 @contextmanager
 def worker_directory(base, api, key):
     """Isolate agents sharing a host. Do not clean another live agent's job files."""
-    identity = hashlib.sha256((api.rstrip("/") + "\0" + key).encode()).hexdigest()[:24]
-    folder = Path(base).resolve() / ("worker-" + identity)
+    # Keep the name short: installed packages have long paths and Windows allows 260 characters.
+    identity = hashlib.sha256((api.rstrip("/") + "\0" + key).encode()).hexdigest()[:10]
+    folder = Path(base).resolve() / ("tg-" + identity)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if _is_link(folder) or _is_link(folder / ".lock"):
         raise OSError("The worker directory and lock cannot be links.")

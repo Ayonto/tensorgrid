@@ -117,7 +117,7 @@ export function Monitor({ label }) {
   } : {
     Node: r => '#' + r.id + ' ' + r.gpu_model, Host: r => person(r.host_id, r.host_name), Status: status,
     Hardware: r => <details><summary>{r.vram_gb} GB VRAM</summary>
-      {r.cpu_model} ({r.cpu_cores} cores)<br />{r.system_ram_gb} GB RAM<br />{r.storage}<br />
+      {r.cpu_model} ({r.cpu_cores} cores)<br />{r.system_ram_gb} GB RAM<br />{r.free_disk_gb ? r.free_disk_gb + ' GB free disk' : 'Free disk not set'}<br />
       Python {r.python_versions.join(', ')}</details>,
     'Hourly rate': r => bdt(r.hourly_rate), Sessions: r => r.sessions_count,
   }

@@ -10,7 +10,7 @@ import './verification.css'
 const fields = [
   ['gpu_model', 'GPU model'], ['vram_gb', 'Total VRAM'], ['cpu_model', 'CPU model'],
   ['cpu_cores', 'Physical cores'], ['system_ram_gb', 'System RAM'],
-  ['storage', 'Storage capacity'], ['python_versions', 'Python versions'],
+  ['work_path', 'Training folder'], ['free_disk_gb', 'Free disk'], ['python_versions', 'Python versions'],
 ]
 const reasons = {
   edited: 'Listing edited', requested: 'Recheck requested', report: 'Worker report',
@@ -19,7 +19,7 @@ const reasons = {
 function format(key, value) {
   if (value == null || value === '') return '—'
   if (Array.isArray(value)) return value.join(', ')
-  if (key === 'storage' && typeof value === 'number') return value + ' GB'
+  if (key === 'free_disk_gb') return value + ' GB'
   return key.endsWith('_gb') ? value + ' GiB' : value
 }
 
@@ -41,8 +41,11 @@ function Comparison({ registered, check }) {
   </table>
 }
 
-function description(check) {
+function description(check, registered) {
   if (check?.status === 'verified') return 'The advertised resources match the worker report. Rentals also require a live, available node.'
+  if (check?.status === 'mismatch' && (!registered.work_path || !registered.free_disk_gb)) {
+    return 'New rentals are blocked. Choose Edit specifications, then set the training folder and the free disk you offer.'
+  }
   if (check?.status === 'mismatch') return 'New rentals are blocked. Correct the highlighted specifications or reconnect the right machine.'
   if (check?.reason === 'simulated') return 'Simulated reports cannot verify a node. Run the agent without --simulate on a supported GPU.'
   if (check?.reason === 'incomplete') return 'The worker did not report every resource. Download the latest agent and check the missing readings.'
@@ -90,14 +93,14 @@ function HardwareCheck({ nodeId }) {
               <VerificationBadge status={status} />
               <span className="muted">{current ? reasons[current.reason] + ' · ' + dateTime(current.checked_at) : 'No reports yet'}</span>
             </div>
-            <p>{description(current)}</p>
+            <p>{description(current, registered)}</p>
             {status === 'mismatch' && <Link className="btn-link" to={edit}
               state={{ fromCheck: true, correction: current.detected, fields: current.mismatched_fields }}>
               Review detected values in editor
             </Link>}
           </div>
           <Comparison registered={registered} check={current} />
-          <div className="hw-foot">Storage measures the total capacity of the worker volume. The worker must support every advertised Python version.</div>
+          <div className="hw-foot">Free disk is measured on the drive that holds the training folder and must be at least the registered amount. The worker must support every advertised Python version.</div>
         </section>
         <section className="panel hw-history">
           <div className="panel-head"><h3>Verification history</h3></div>
