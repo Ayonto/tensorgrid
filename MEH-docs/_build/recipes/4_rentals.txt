@@ -1,0 +1,670 @@
+%%recipe f11-max-hours | Limit how long a rental can be
+%%feature F11
+%%layers API Frontend
+%%ask maximum hours; limit 24 hours; minimum hours; longest rental; validation hours; booking limit
+%%what
+One booking can have at most 72 hours. The database rule accepts far more today.
+%%file backend/schemas.py
+%%step Limit new rentals on the server
+%%find
+    hours: int = Field(ge=1, le=35_000_000, strict=True, description="Whole hours only")
+%%replace
+    hours: int = Field(ge=1, le=72, strict=True, description="Whole hours only")
+%%file frontend/src/features/wallet/Escrow.jsx
+%%step Limit the page, for booking and extending
+%%find
+export const validHours = hours => /^[1-9]\d*$/.test(hours) && Number(hours) <= 35000000
+%%replace
+export const MAX_HOURS = 72
+export const validHours = hours => /^[1-9]\d*$/.test(hours) && Number(hours) <= MAX_HOURS
+%%step Change the message
+%%find
+        <span className="err">Enter a positive whole number of hours.</span>}
+%%replace
+        <span className="err">Enter whole hours from 1 to {MAX_HOURS}.</span>}
+%%test
+def test_it(client, market):
+    renter, _, node, _ = market
+    book = lambda hours: client.post("/rentals", headers=renter, json={"node_id": node, "hours": hours}).status_code
+    assert book(73) == 422 and book(0) == 422 and book(1.5) == 422
+    assert book(72) == 402           # allowed, but the wallet has too little money
+%%page /rentals/new/4 | 2 | How many hours to rent?
+%%js
+await type('#rental-hours', '80'); await until(() => text().includes('Enter whole hours from 1 to 72.')); return true
+%%tip
+At least 2 hours: write `ge=2` in the schema and `Number(hours) >= 2` in `validHours`.
+The total length after extensions has its own check: `35_000_000` in `extend_rental`.
+
+%%recipe f11-discount | Give a discount for long rentals
+%%feature F11
+%%layers API Backend Frontend
+%%ask discount; 10 percent off; long rental cheaper; bulk price; weekly rate; offer; reduced price
+%%what
+From 24 hours, the hourly rate is 10% lower. The lower rate is locked on the rental, so escrow, billing and refunds stay correct without other changes.
+%%file backend/routers/rentals.py
+%%step Add the rule
+%%find
+@router.post("", response_model=RentalOut, status_code=201, summary="Rent a GPU (reserve escrow)")
+%%before
+DISCOUNT_FROM_HOURS = 24
+DISCOUNT = Decimal("0.10")
+
+
+def discounted(rate, hours):
+    return (rate * (1 - DISCOUNT)).quantize(Decimal("0.01")) if hours >= DISCOUNT_FROM_HOURS else rate
+
+
+%%step Import Decimal
+%%find
+from datetime import datetime, timedelta
+%%after
+from decimal import Decimal
+%%step Lock the lower rate
+%%find
+    locked_rate = node.hourly_rate
+%%replace
+    locked_rate = discounted(node.hourly_rate, payload.hours)
+%%file frontend/src/features/rentals/Booking.jsx
+%%step Calculate the same price in the page
+%%find
+  const cost = Math.round(node.hourly_rate * 100) * Number(hours)
+%%replace
+  const discount = Number(hours) >= 24
+  const rate = discount ? Math.round(node.hourly_rate * 90) / 100 : node.hourly_rate
+  const cost = Math.round(rate * 100) * Number(hours)
+%%step Show it in the summary
+%%find
+        <div className="between"><span className="muted">Rate (locked)</span><b className="num">{bdt(node.hourly_rate)}/hr</b></div>
+%%replace
+        <div className="between"><span className="muted">Rate (locked)</span><b className="num">{bdt(rate)}/hr</b></div>
+        {discount ? <span className="badge ok">10% discount for 24 hours or more</span>
+          : <small className="muted">Book 24 hours or more for a 10% discount.</small>}
+%%test
+def test_it(client, db, market):
+    renter, _, node, _ = market
+    db.query(Wallet).filter(Wallet.balance > 0).one().balance = 9000
+    db.commit()
+    book = lambda hours: client.post("/rentals", headers=renter, json={"node_id": node, "hours": hours}).json()
+    short = book(23)
+    assert (short["locked_rate"], short["max_cost"]) == (100, 2300)
+    client.post(f"/rentals/{short['id']}/cancel", headers=renter)
+    long = book(24)
+    assert (long["locked_rate"], long["max_cost"]) == (90, 2160)
+    assert client.get("/wallet", headers=renter).json()["reserved"] == 2160
+%%page /rentals/new/4 | 2 | Book 24 hours or more
+%%js
+await type('#rental-hours', '24'); await until(() => text().includes('10% discount for 24 hours') && text().includes('৳58.50/hr') && text().includes('৳1,404')); return true
+%%say
+The server calculates the price again and never trusts a price from the browser. Someone can only ask for hours, not for a rate. The researcher who ends early keeps the lower rate. That could be a follow-up rule.
+
+%%recipe f11-message | Let the researcher write a message to the host
+%%feature F11
+%%layers Database API Backend Frontend
+%%ask note; comment with request; message to host; purpose; reason for rental; new field booking form; new column
+%%what
+A text box in the booking form. The host sees the text under the request. This is the pattern for every new field in the booking form.
+%%file backend/models.py
+%%step Add the column
+%%find
+    escrow_txn_id = Column(Integer, nullable=True)
+%%after
+    note = Column(String(300), nullable=True)
+%%run cd G:\Tensorgrid\backend ; python ..\MEH-docs\templates\add_column.py rentals note "VARCHAR(300)"
+%%step Add it to the existing table
+%%file backend/schemas.py
+%%step Accept it in the request
+%%find
+    expected_auto_accept: bool | None = None
+%%after
+    note: str | None = Field(default=None, max_length=300)
+%%step Send it in the answer
+%%find
+class RentalOut(BaseModel):
+%%after
+    note: str | None = None
+%%file backend/routers/rentals.py
+%%step Put it in the answer
+%%find
+        "hours": rental.hours,
+        "locked_rate": float(rental.locked_rate),
+%%replace
+        "note": rental.note,
+        "hours": rental.hours,
+        "locked_rate": float(rental.locked_rate),
+%%step Save it
+%%find
+        start_mode=payload.start_mode if automatic else "scheduled",
+%%after
+        note=(payload.note or "").strip() or None,
+%%file frontend/src/features/rentals/Booking.jsx
+%%step Remember the text
+%%find
+  const [busy, setBusy] = useState(false)
+%%before
+  const [note, setNote] = useState('')
+%%step Send it
+%%find
+        node_id: node.id, hours: Number(hours), start_mode: immediate ? 'now' : 'scheduled',
+%%after
+        note,
+%%step Draw the box
+%%find
+        <div className="empty-note booking-note">
+%%before
+        <section className="card field" style={{ margin: 0 }}>
+          <label htmlFor="note">Message to the host (optional)</label>
+          <textarea className="input" id="note" rows="2" maxLength="300" value={note} disabled={busy} onChange={e => setNote(e.target.value)} />
+          <div className="help">{note.length} of 300</div>
+        </section>
+%%file frontend/src/features/rentals/HostRentals.jsx
+%%step Show it to the host
+%%find
+<small className="muted">#{r.id} · {timeAgo(r.created_at)}</small></td>
+%%replace
+<small className="muted">#{r.id} · {timeAgo(r.created_at)}</small>
+            {r.note && <div className="help">“{r.note}”</div>}</td>
+%%test
+def test_it(client, market):
+    renter, host, node, _ = market
+    body = {"node_id": node, "hours": 1, "start_mode": "scheduled", "note": "  For my thesis  "}
+    assert client.post("/rentals", headers=renter, json={**body, "note": "x" * 301}).status_code == 422
+    assert client.post("/rentals", headers=renter, json=body).json()["note"] == "For my thesis"
+    assert client.get("/rentals/host/requests", headers=host).json()[0]["note"] == "For my thesis"
+%%page /rentals/new/5 | 2 | Message to the host
+%%js
+await type('#note', 'Two short tests'); await until(() => text().includes('15 of 300')); click('Request rental'); await until(() => location.pathname === '/rentals'); const t = localStorage.tg_token; await fetch('/api/auth/dev-login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"user_id":3}' }).then((r) => r.json()).then((d) => { localStorage.tg_token = d.token }); const list = await (await fetch('/api/rentals/host/requests', { headers: { Authorization: 'Bearer ' + localStorage.tg_token } })).json(); localStorage.tg_token = t; return list.some((r) => r.note === 'Two short tests')
+%%check
+As Shahriar, request the GTX 1650 SUPER with a message. Then sign in as Rafiq and open Pricing & Rentals.
+%%say
+The path of one field: form → JSON → `RentalCreate` checks the length → `Rental` model → database column → `_serialize` and `RentalOut` → the host's page. If `RentalOut` does not have the field, FastAPI removes it from the answer.
+
+%%recipe f11-decline-reason | Ask the host for a reason when declining
+%%feature F11
+%%layers Database API Backend Frontend
+%%ask reject reason; why declined; decline message; reason for rejection; feedback to researcher
+%%what
+The host can write why a request is declined. The researcher sees the reason in My rentals. A small new table keeps it.
+%%file backend/models.py
+%%step Add the table
+%%find
+class RentalNotice(Base):
+%%before
+class RentalDecline(Base):
+    """Why the host refused a request."""
+    __tablename__ = "rental_declines"
+
+    rental_id = Column(Integer, ForeignKey("rentals.id"), primary_key=True, autoincrement=False)
+    reason = Column(String(200), nullable=False)
+
+
+%%file backend/schemas.py
+%%step Describe the request
+%%find
+class PricingUpdate(BaseModel):
+%%before
+class DeclineRental(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    reason: str = Field(default="", max_length=200)
+
+
+%%step Send the reason in the answer
+%%find
+class RentalOut(BaseModel):
+%%after
+    decline_reason: str | None = None
+%%file backend/routers/rentals.py
+%%step Import both
+%%find
+from schemas import CompleteRental, ExtendRental, PricingUpdate, RefundCharge, RentalCreate, RentalNoticeOut, RentalOut
+%%replace
+from models import RentalDecline
+from schemas import (CompleteRental, DeclineRental, ExtendRental, PricingUpdate, RefundCharge, RentalCreate,
+                     RentalNoticeOut, RentalOut)
+%%step Read the reason
+%%find
+    node = db.get(Node, rental.node_id)
+    estimate = None
+%%replace
+    node = db.get(Node, rental.node_id)
+    refused = db.get(RentalDecline, rental.id) if rental.status == "cancelled" else None
+    estimate = None
+%%step Put it in the answer
+%%find
+        "id": rental.id,
+        "node_id": rental.node_id,
+%%replace
+        "id": rental.id,
+        "decline_reason": refused.reason if refused else None,
+        "node_id": rental.node_id,
+%%step Save it when the host declines
+%%find
+def decline_rental(rental_id: int, db: Session = Depends(get_db), host: User = Depends(require_host)):
+    rental, node = _host_request(db, rental_id, host)
+%%replace
+def decline_rental(rental_id: int, payload: DeclineRental | None = None, db: Session = Depends(get_db),
+                   host: User = Depends(require_host)):
+    rental, node = _host_request(db, rental_id, host)
+    if payload and payload.reason:
+        db.add(RentalDecline(rental_id=rental.id, reason=payload.reason))
+%%file frontend/src/features/rentals/HostRentals.jsx
+%%step Remember the text
+%%find
+  const [action, setAction] = useState(null)
+%%after
+  const [reason, setReason] = useState('')
+%%step Send it
+%%find
+      const result = await api('/rentals/' + action.rental.id + '/' + action.kind, { method: 'POST' })
+%%replace
+      const result = await api('/rentals/' + action.rental.id + '/' + action.kind, {
+        method: 'POST', body: action.kind === 'decline' ? { reason } : undefined,
+      })
+      setReason('')
+%%step Draw the box in the popup
+%%find
+      <p>{accept ? 'The rental starts immediately.' : bdt(action.rental.max_cost) + ' will return to the researcher’s wallet.'}</p>
+%%after
+      {!accept && <div className="field"><label htmlFor="reason">Reason (the researcher can read it)</label>
+        <input className="input" id="reason" maxLength="200" value={reason} onChange={e => setReason(e.target.value)} /></div>}
+%%file frontend/src/features/rentals/index.jsx
+%%step Show it to the researcher
+%%find
+            <td data-label="Status"><div><StatusBadge status={r.status} />{hold && <Remaining hold={hold} />}</div></td>
+%%replace
+            <td data-label="Status"><div><StatusBadge status={r.status} />{hold && <Remaining hold={hold} />}
+              {r.decline_reason && <small className="muted">Host: {r.decline_reason}</small>}</div></td>
+%%test
+def test_it(client, market):
+    renter, host, node, _ = market
+    for body, want in (({"reason": " Maintenance today "}, "Maintenance today"), (None, None)):
+        rid = rent(client, market, hours=1, start_mode="scheduled")
+        answer = client.post(f"/rentals/{rid}/decline", headers=host, **({"json": body} if body else {}))
+        assert answer.json()["decline_reason"] == want
+        assert client.get(f"/rentals/{rid}", headers=renter).json()["decline_reason"] == want
+    assert client.get("/wallet", headers=renter).json()["balance"] == 1000
+%%page /host/rentals?node=5 | 3 | Ayesha Karim
+%%js
+click('Decline'); await type('#reason', 'PC is in use'); click('Decline request'); await until(() => text().includes('Request declined. ৳48 returned')); return true
+
+%%recipe f11-price-history | Save and show the price history of a node
+%%feature F11
+%%layers Database API Backend Frontend
+%%ask price history; old prices; price changes; price log; when was the price changed; price trend
+%%what
+Each price change adds a row to a new table. The host sees the last changes under the price form.
+%%file backend/models.py
+%%step Add the table
+%%find
+class Rental(Base):
+%%before
+class PriceChange(Base):
+    """One row each time a host changes a node's price."""
+    __tablename__ = "price_changes"
+
+    id = Column(Integer, primary_key=True)
+    node_id = Column(Integer, ForeignKey("nodes.id"), nullable=False, index=True)
+    old_rate = Column(Numeric(12, 2), nullable=False)
+    new_rate = Column(Numeric(12, 2), nullable=False)
+    changed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+%%file backend/routers/rentals.py
+%%step Import the table
+%%find
+from models import Node, NodeBookingPolicy, Rental, RentalNotice, RentalQueue, User
+%%replace
+from models import Node, NodeBookingPolicy, PriceChange, Rental, RentalNotice, RentalQueue, User
+%%step Save a row when the price really changes
+%%find
+    if payload.hourly_rate is not None:
+        node.hourly_rate = payload.hourly_rate
+%%replace
+    if payload.hourly_rate is not None:
+        if payload.hourly_rate != node.hourly_rate:
+            db.add(PriceChange(node_id=node.id, old_rate=node.hourly_rate, new_rate=payload.hourly_rate))
+        node.hourly_rate = payload.hourly_rate
+%%step Add the endpoint
+%%find
+@router.put("/host/nodes/{node_id}/pricing", summary="Set a node's rate (host) — future rentals only")
+%%before
+@router.get("/host/nodes/{node_id}/prices", summary="The last 10 price changes of my node")
+def price_history(node_id: int, db: Session = Depends(get_db), host: User = Depends(require_host)):
+    node = db.get(Node, node_id)
+    if node is None or node.host_id != host.id:
+        raise HTTPException(404, "Node not found.")
+    rows = db.query(PriceChange).filter_by(node_id=node_id).order_by(PriceChange.id.desc()).limit(10).all()
+    return [{"id": r.id, "old": float(r.old_rate), "new": float(r.new_rate), "at": r.changed_at} for r in rows]
+
+
+%%file frontend/src/features/rentals/HostRentals.jsx
+%%step Create the list
+%%find
+function Sessions({ node, requests, active, onUpdate }) {
+%%before
+function PriceHistory({ nodeId }) {
+  const { data } = useSnapshot(['/rentals/host/nodes/' + nodeId + '/prices'], 0)
+  const rows = data?.[0] || []
+  return <div className="stack" style={{ gap: 6 }}>
+    <div className="section-title" style={{ margin: 0 }}>Price history</div>
+    {data && !rows.length && <span className="muted">No changes yet.</span>}
+    {rows.map(r => <div key={r.id} className="between">
+      <span className="num">{bdt(r.old)} → <b>{bdt(r.new)}</b></span><small className="muted">{dateTime(r.at)}</small></div>)}
+  </div>
+}
+
+%%step Show it under the form
+%%find
+    {!node.accept_new_rentals && <div className="help">This node is closed to new rentals.{' '}
+%%before
+    <PriceHistory nodeId={node.id} />
+%%test
+def test_it(client, market):
+    renter, host, node, _ = market
+    for rate in (120, 120, 90):
+        client.put(f"/rentals/host/nodes/{node}/pricing", headers=host, json={"hourly_rate": rate})
+    url = f"/rentals/host/nodes/{node}/prices"
+    assert [(r["old"], r["new"]) for r in client.get(url, headers=host).json()] == [(120, 90), (100, 120)]
+    assert client.get(url, headers=renter).status_code == 404
+%%page /host/rentals?node=4 | 3 | No changes yet
+%%js
+await type('#node-rate', '70'); click('Update price'); await until(() => text().includes('৳65 → ৳70')); return true
+%%tip
+The host can also change the price on the Edit page (`update_node` in `routers/nodes.py`). Add the same two lines there, before `setattr`.
+
+%%recipe f11-expire-requests | Cancel requests that nobody answers
+%%feature F11
+%%layers Backend
+%%ask request timeout; auto cancel after 24 hours; expire pending request; host does not answer; background job; scheduled task
+%%what
+A request that waits longer than 24 hours is cancelled, and the escrow goes back to the researcher. The background check that runs every 10 seconds does this.
+%%file backend/node_health.py
+%%step Add the function
+%%find
+def prune(db: Session, node_id: int, now: datetime | None = None) -> None:
+%%before
+REQUEST_HOURS = 24
+
+
+def expire_requests(db: Session, now: datetime) -> int:
+    """Give the escrow back when a host did not answer in time."""
+    from billing import settle
+    from models import RentalNotice
+    old = db.query(Rental.id).filter(Rental.status == "requested",
+                                     Rental.created_at < now - timedelta(hours=REQUEST_HOURS)).all()
+    for (rental_id,) in old:
+        rental, node = lock_rental(db, rental_id)
+        if rental.status == "requested":           # the host may have answered just now
+            settle(db, rental, node, "cancelled", now)
+            for person in (rental.renter_id, node.host_id):
+                db.add(RentalNotice(rental_id=rental.id, recipient_id=person, event="cancelled", hours=rental.hours))
+        db.commit()
+    return len(old)
+
+
+%%step Call it in the background check
+%%find
+            expire_jobs(db, datetime.utcnow())
+%%after
+            expire_requests(db, datetime.utcnow())
+%%test
+def test_it(client, db, market):
+    rid = rent(client, market, hours=2, start_mode="scheduled")
+    now = datetime.utcnow()
+    assert node_health.expire_requests(db, now) == 0
+    assert node_health.expire_requests(db, now + timedelta(hours=25)) == 1
+    db.expire_all()
+    assert db.get(Rental, rid).status == "cancelled"
+    wallet = client.get("/wallet", headers=market[0]).json()
+    assert (wallet["balance"], wallet["reserved"]) == (1000, 0)
+    assert client.get("/rentals/notices", headers=market[0]).json()[0]["event"] == "cancelled"
+%%check
+Set `REQUEST_HOURS = 0.1` for a moment. In the practice data, Ayesha's request is 20 minutes old and disappears after about 10 seconds.
+%%say
+It uses the same `settle` function as a normal cancel, so money is returned in only one way. The lock and the second status check protect against a host who accepts at the same moment.
+
+%%recipe f11-host-history | Show the host all finished rentals and the income
+%%feature F11
+%%layers API Backend Frontend
+%%ask past sessions; host rental history; completed rentals host; income per node; earnings table; total earned; report
+%%what
+Hosts see only requests and active sessions today. This adds a table of finished rentals with the income per rental and in total.
+%%file backend/routers/rentals.py
+%%step Add the endpoint
+%%find
+@router.put("/host/nodes/{node_id}/pricing", summary="Set a node's rate (host) — future rentals only")
+%%before
+@router.get("/host/history", response_model=list[RentalOut], summary="Finished rentals on my nodes (host)")
+def host_history(db: Session = Depends(get_db), host: User = Depends(require_host)):
+    rentals = (
+        db.query(Rental).join(Node, Rental.node_id == Node.id)
+        .filter(Node.host_id == host.id, Rental.status.in_(("completed", "interrupted", "cancelled")),
+                Rental.started_at.isnot(None))
+        .order_by(Rental.started_at.desc()).limit(50).all()
+    )
+    return [_serialize(r, db, for_host=True) for r in rentals]
+
+
+%%file frontend/src/features/rentals/HostRentals.jsx
+%%step Import the status label
+%%find
+import { Alert, Confirm, Empty, Loading, NodeStatus, Switch } from '../../core/ui'
+%%replace
+import { Alert, Confirm, Empty, Loading, NodeStatus, StatusBadge, Switch } from '../../core/ui'
+%%step Create the table
+%%find
+export default function HostRentals() {
+%%before
+function History() {
+  const { data } = useSnapshot(['/rentals/host/history'], 30000)
+  const rows = data?.[0] || []
+  const total = rows.reduce((sum, r) => sum + r.actual_cost, 0)
+  return <section className="panel" style={{ marginTop: 18 }}>
+    <div className="panel-head"><h3>Finished rentals</h3><span className="actions badge ok">{bdt(total)} earned</span></div>
+    {data && !rows.length && <div className="panel-body muted">No finished rentals yet.</div>}
+    {!!rows.length && <table className="table stack-table finance-table">
+      <thead><tr><th>Researcher</th><th>Node</th><th>Started</th><th>Used</th><th>Earned</th><th>Status</th></tr></thead>
+      <tbody>{rows.map(r => <tr key={r.id}>
+        <td className="finance-main"><span className="t-main">{r.renter_name}</span><small className="muted">#{r.id}</small></td>
+        <td data-label="Node">{r.node_gpu_model}</td>
+        <td className="muted" data-label="Started">{dateTime(r.started_at)}</td>
+        <td className="num" data-label="Used">{r.used_minutes} min</td>
+        <td className="num" data-label="Earned">{bdt(r.actual_cost)}</td>
+        <td data-label="Status"><StatusBadge status={r.status} /></td>
+      </tr>)}</tbody>
+    </table>}
+  </section>
+}
+
+%%step Show it under everything
+%%find
+        active={active.filter(r => r.node_id === node.id)} onUpdate={update} />
+    </div>}
+%%after
+    {node && <History />}
+%%test
+def test_it(client, db, market):
+    rid = rent(client, market, hours=5)
+    url = "/rentals/host/history"
+    assert client.get(url, headers=market[1]).json() == []
+    usage(db, rid, 3 * 3600 + 20, 3 * 3600)
+    client.post(f"/rentals/{rid}/complete", headers=market[0])
+    row, = client.get(url, headers=market[1]).json()
+    assert row["actual_cost"] == 300 and row["renter_name"] == "Renter"
+    assert client.get(url, headers=market[0]).json() == []
+%%page /host/rentals | 3 | Finished rentals ; ৳315 earned ; Shahriar Rahman
+%%say
+`/host/history` must be above `/{rental_id}` in the file. FastAPI takes the first path that fits, and "host" is not a number.
+
+%%recipe f11-sort | Search and sort My rentals
+%%feature F11
+%%layers Frontend
+%%ask sort rentals; order by cost; search rental; newest first; filter by gpu; find rental
+%%what
+A search box for GPU and host, and a dropdown for the order.
+%%file frontend/src/features/rentals/index.jsx
+%%step Remember the choices
+%%find
+  const [filter, setFilter] = useState('all')
+%%after
+  const [query, setQuery] = useState('')
+  const [sort, setSort] = useState('newest')
+%%step Filter and sort
+%%find
+  const rows = rentals.filter(r => selected ? String(r.id) === selected : filter === 'all' || r.status === filter)
+%%after
+    .filter(r => (r.node_gpu_model + ' ' + r.host_name + ' #' + r.id).toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a, b) => sort === 'cost' ? b.actual_cost - a.actual_cost : sort === 'hours' ? b.hours - a.hours
+      : sort === 'oldest' ? a.id - b.id : b.id - a.id)
+%%step Draw the controls
+%%find
+    <section className="panel">
+      {!data && !error && <Loading />}
+%%before
+    <div className="filterbar" style={{ marginBottom: 14 }}>
+      <label className="search"><input type="search" placeholder="GPU, host or number…" aria-label="Search rentals"
+        value={query} onChange={e => setQuery(e.target.value)} /></label>
+      <select className="select" style={{ width: 'auto' }} aria-label="Sort rentals" value={sort} onChange={e => setSort(e.target.value)}>
+        <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+        <option value="cost">Highest cost</option><option value="hours">Most hours</option>
+      </select>
+    </div>
+%%page /rentals | 2 | RTX 4080 ; Tesla T4
+%%js
+const first = () => document.querySelector('.rentals-table tbody .t-main').textContent; await pick('[aria-label="Sort rentals"]', 'cost'); await until(() => first().startsWith('RTX 3090')); await type('[aria-label="Search rentals"]', 'tesla'); await until(() => document.querySelectorAll('.rentals-table tbody tr').length === 1 && first().startsWith('Tesla')); return true
+
+%%recipe f11-ending-warning | Change when the "ending soon" warning appears
+%%feature F11
+%%layers Frontend
+%%ask warn 15 minutes before; rental ending soon; time warning; reminder; extend warning; countdown colour
+%%what
+The warning with the extend button (SRS 7.5) appears 5 minutes before the end. This makes it 15 minutes. The number 300 is in seconds.
+%%file frontend/src/features/wallet/Escrow.jsx
+%%step Write the time in one place
+%%find
+const Escrow = createContext(null)
+%%before
+const WARN_MINUTES = 15
+%%step Use it for the warning
+%%find
+  const ending = holds.filter(h => h.seconds > 0 && h.seconds <= 300)
+%%replace
+  const ending = holds.filter(h => h.seconds > 0 && h.seconds <= WARN_MINUTES * 60)
+%%step Change the text
+%%find
+Five minutes or less remaining on {hold.gpu} #{hold.id}.{' '}
+%%replace
+{Math.ceil(hold.seconds / 60)} min remaining on {hold.gpu} #{hold.id}.{' '}
+%%step Use it for the countdown colour
+%%find
+  return <small className={s <= 300 ? 'time-warning' : 'muted'} title={'Ends ' + dateTime(hold.ends_at)}>
+%%replace
+  return <small className={s <= WARN_MINUTES * 60 ? 'time-warning' : 'muted'} title={'Ends ' + dateTime(hold.ends_at)}>
+%%step Use it for the text beside it
+%%find
+(s <= 300 ? ' · Ending soon' : '')}
+%%replace
+(s <= WARN_MINUTES * 60 ? ' · Ending soon' : '')}
+%%page /rentals | 2 | My rentals
+%%mock
+/wallet/holds => {"server_time":"2026-12-30T10:00:00","holds":[{"id":1,"gpu":"RTX 4080","status":"active","hours":8,"rate":72,"held":576,"ends_at":"2026-12-30T10:12:00","minutes":468,"estimate":561.6}]}
+%%js
+await until(() => text().includes('12 min remaining on RTX 4080 #1.') && text().includes('Ending soon')); return true
+%%check
+The practice rental has 7 hours left. Set `WARN_MINUTES = 480` for a moment to see it.
+
+%%recipe f11-host-end | Let the host end an active session
+%%feature F11
+%%layers Frontend
+%%ask host stop rental; end session; kick renter; terminate; cancel active rental host; end button
+%%what
+The endpoint `POST /rentals/{id}/complete` already accepts the host. Only the button is missing.
+%%file frontend/src/features/rentals/HostRentals.jsx
+%%step Show the right message afterwards
+%%find
+      onUpdate(result.status === 'active' ? 'Rental #' + result.id + ' is active at ' + bdt(result.locked_rate) + '/hr.' :
+%%replace
+      onUpdate(action.kind === 'complete' ? 'Rental #' + result.id + ' ended. You earned ' + bdt(result.actual_cost) + '.' :
+        result.status === 'active' ? 'Rental #' + result.id + ' is active at ' + bdt(result.locked_rate) + '/hr.' :
+%%step Add a heading for the button column
+%%find
+<th>Est. earnings</th><th>Status</th></tr></thead>
+%%replace
+<th>Est. earnings</th><th>Status</th><th aria-label="Actions" /></tr></thead>
+%%step Add the button
+%%find
+            <td data-label="Status"><span className="badge ok"><span className="dot" />Running</span></td>
+%%after
+            <td className="row-actions"><button className="btn btn-ghost btn-sm"
+              onClick={() => setAction({ rental: r, kind: 'complete' })}>End session</button></td>
+%%step Ask before ending
+%%find
+    {action && <Confirm title={accept ? 'Accept this rental?' : 'Decline this request?'}
+%%replace
+    {action?.kind === 'complete' && <Confirm title="End this session?" confirmLabel="End now" danger busy={busy}
+      onConfirm={respond} onCancel={() => !busy && setAction(null)}>
+      <p>{action.rental.renter_name} loses access and running jobs are interrupted. You are paid for the confirmed minutes only.</p>
+    </Confirm>}
+    {action && action.kind !== 'complete' && <Confirm title={accept ? 'Accept this rental?' : 'Decline this request?'}
+%%page /host/rentals?node=3 | 3 | End session
+%%js
+click('End session'); await until(() => text().includes('End this session?')); click('End now'); await until(() => text().includes('Rental #1 ended. You earned ৳7')); return true
+%%say
+The server already allowed renter, host and admin. It bills only to the last valid report and returns the rest of the escrow, as for every early end.
+
+%%recipe f11-rent-again | Add a "Rent again" button
+%%feature F11
+%%layers Frontend
+%%ask rebook; rent again; repeat booking; quick rental; same gpu again
+%%what
+A link beside each finished rental opens the booking page for the same GPU.
+%%file frontend/src/features/rentals/index.jsx
+%%step Add the link
+%%find
+            <td className="right-align row-actions">
+%%after
+              {!open && <Link className="btn btn-outline btn-sm" to={'/rentals/new/' + r.node_id}>Rent again</Link>}
+%%page /rentals | 2 | Rent again
+%%js
+click('Rent again'); await until(() => location.pathname.startsWith('/rentals/new/') && text().includes('Rental summary')); return true
+%%say
+The new booking uses today's price, not the old locked rate. The booking page shows it before the researcher confirms.
+
+%%recipe f11-max-active | Limit how many GPUs one researcher can rent at once
+%%feature F11
+%%layers Backend API
+%%ask maximum active rentals; limit per user; one rental at a time; fair use; too many rentals; business rule
+%%what
+A researcher can have at most 2 rentals that are active or requested.
+%%file backend/routers/rentals.py
+%%step Write the number
+%%find
+# ─────────────────── Researcher: rent & manage ───────────────────
+%%after
+MAX_OPEN_RENTALS = 2
+
+
+%%step Check it
+%%find
+    claim_request(db, user.id, payload.request_id)
+    wallet = get_or_create_wallet(db, user.id, lock=True)
+    locked_rate = node.hourly_rate
+%%replace
+    claim_request(db, user.id, payload.request_id)
+    wallet = get_or_create_wallet(db, user.id, lock=True)
+    if db.query(Rental).filter(Rental.renter_id == user.id, Rental.status.in_(("active", "requested"))).count() >= MAX_OPEN_RENTALS:
+        raise HTTPException(409, f"You can have at most {MAX_OPEN_RENTALS} open rentals. End one first.")
+    locked_rate = node.hourly_rate
+%%test
+def test_it(client, db, market):
+    renter, _, node, _ = market
+    rent(client, market, hours=1, start_mode="scheduled")
+    first = db.query(Rental).one()
+    db.add(Rental(node_id=node, renter_id=first.renter_id, hours=1, locked_rate=1, max_cost=1, status="requested"))
+    db.commit()
+    answer = client.post("/rentals", headers=renter, json={"node_id": node, "hours": 1})
+    assert answer.status_code == 409 and "at most 2" in answer.json()["detail"]
+    first.status = "completed"
+    db.commit()
+    assert "at most" not in str(client.post("/rentals", headers=renter, json={"node_id": node, "hours": 1}).json())
+%%say
+The check comes after the wallet row is locked. Two bookings sent at the same moment are handled one after the other, so both cannot pass the limit.

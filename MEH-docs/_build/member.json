@@ -1,0 +1,72 @@
+{
+ "guide": "MEH guide",
+ "srs": "(?:3\\.[1-5]|5\\.[1-5]|7\\.[1-7]|11\\.[1-5])",
+ "groups": {
+  "F3": "F3 Workspace Isolation",
+  "F5": "F5 Worker and Telemetry",
+  "F7": "F7 Wallet and Billing",
+  "F11": "F11 Rentals and Pricing",
+  "General": "Any feature",
+  "F1": "More examples",
+  "F8": "More examples"
+ },
+ "tables": [
+  "rentals",
+  "rental_notices",
+  "node_booking_policies",
+  "wallets",
+  "transactions",
+  "shurjopay_payments",
+  "billing_requests",
+  "node_telemetry",
+  "workspace_violations",
+  "nodes",
+  "jobs",
+  "job_runs",
+  "users"
+ ],
+ "chips": [
+  "F3 Workspace Isolation",
+  "F5 Worker and Telemetry",
+  "F7 Wallet and Billing",
+  "F11 Rentals and Pricing",
+  "Viva",
+  "Database",
+  "API",
+  "Frontend"
+ ],
+ "tests": {
+  "F3": "test_f3_workspace test_f11_rentals",
+  "F5": "test_f5_telemetry test_f8_jobs",
+  "F7": "test_f7_billing test_f7_payments",
+  "F11": "test_f11_rentals test_f7_billing test_rental_jobs",
+  "F1": "test_f1_nodes test_f11_rentals",
+  "F8": "test_f8_jobs test_f9_studio test_rental_jobs",
+  "General": "test_f1_nodes test_f8_jobs test_f9_studio"
+ },
+ "fixtures": {
+  "F3": [
+   "test_f3_workspace"
+  ],
+  "F5": [
+   "test_f5_telemetry"
+  ],
+  "F7": [
+   "test_f7_billing"
+  ],
+  "F11": [
+   "test_f7_billing",
+   "test_f11_rentals"
+  ],
+  "F1": [
+   "test_f1_nodes"
+  ],
+  "F8": [
+   "test_f8_jobs"
+  ],
+  "General": [
+   "test_f1_nodes",
+   "test_f8_jobs"
+  ]
+ }
+}

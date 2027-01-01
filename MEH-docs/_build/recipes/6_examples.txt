@@ -1,0 +1,1145 @@
+%%recipe f1-filter-ram | Add a number filter (minimum system RAM)
+%%feature F1
+%%layers API Backend Frontend
+%%ask add a filter; filter by RAM; filter by CPU cores; minimum RAM filter; new filter in marketplace; filter nodes by number
+%%what
+A new box in the left filter panel. The number goes to the API as `?min_ram=32`, and the database only returns GPUs with at least that much RAM.
+%%file backend/routers/nodes.py
+%%step Accept the new value in the API
+%%find
+    max_price: float | None = Query(default=None, gt=0, description="Max BDT/hr"),
+%%after
+    min_ram: int | None = Query(default=None, ge=0, description="Minimum system RAM in GB"),
+%%step Use it in the database query
+%%find
+    if max_price is not None:
+%%before
+    if min_ram is not None:
+        query = query.filter(Node.system_ram_gb >= min_ram)
+%%file frontend/src/features/marketplace/Marketplace.jsx
+%%step Give the filter an empty starting value
+%%find
+const DEFAULTS = { q: '', minVram: null, maxPrice: '', onlineOnly: false, sort: 'price_asc' }
+%%replace
+const DEFAULTS = { q: '', minVram: null, maxPrice: '', minRam: '', onlineOnly: false, sort: 'price_asc' }
+%%step Send it to the API
+%%find
+  if (f.onlineOnly) params.set('online_only', 'true')
+%%after
+  if (Number(f.minRam) > 0) params.set('min_ram', f.minRam)
+%%step Draw the input box
+%%find
+            <div className="section-title">Availability</div>
+%%before
+            <div className="section-title">Min system RAM</div>
+            <div className="input-group" style={{ marginBottom: 16 }}><span className="prefix">GB</span>
+              <input type="number" min="1" placeholder="Any" value={f.minRam}
+                onChange={(e) => set('minRam')(e.target.value)} aria-label="Minimum system RAM" />
+            </div>
+%%test
+def test_it(client, two_hosts):
+    for gpu, ram in [("RTX 3060", 16), ("RTX 4090", 64)]:
+        client.post("/nodes", json={**NODE, "gpu_model": gpu, "system_ram_gb": ram}, headers=two_hosts["a"])
+    got = client.get("/nodes?min_ram=32", headers=two_hosts["r"]).json()
+    assert [n["gpu_model"] for n in got] == ["RTX 4090"]
+%%page /marketplace | 2 | Min system RAM
+%%js
+await type('[aria-label="Minimum system RAM"]', '100'); await until(() => text().includes('RTX A6000') && !text().includes('GTX 1650')); return true
+%%check
+Type `100` in the new box. Only GPUs with 100 GB RAM or more stay on the page.
+%%tip
+CPU cores: use `min_cores` and `Node.cpu_cores >= min_cores`.
+Maximum instead of minimum: use `<=` instead of `>=`.
+Exact match: use `==`.
+Free disk is in another table: `query.filter(Node.training_disk.has(NodeTrainingDisk.free_disk_gb >= min_disk))` and import `NodeTrainingDisk` from models.
+%%say
+The filter runs in the database (`WHERE system_ram_gb >= ?`), not in the browser, so it stays fast with many nodes. `Query(ge=0)` makes FastAPI reject negative numbers with a 422 error.
+
+%%recipe f1-pagination | Add pages (Previous / Next) to the marketplace
+%%feature F1
+%%layers Frontend
+%%ask pagination; pages; next previous; show 6 per page; load more; limit items per page
+%%what
+Shows 6 GPUs per page with Previous and Next buttons. Only the frontend changes.
+%%file frontend/src/features/marketplace/Marketplace.jsx
+%%step Choose the page size
+%%find
+const VRAM_STEPS = [8, 16, 24, 48]
+%%before
+const PAGE_SIZE = 6
+%%step Remember the current page
+%%find
+  const [estimating, setEstimating] = useState(false)
+%%after
+  const [page, setPage] = useState(0)
+%%step Work out which GPUs belong on this page
+%%find
+  const available = ready?.length ?? 0
+%%after
+  const pages = Math.max(1, Math.ceil((nodes?.length || 0) / PAGE_SIZE))
+  const current = Math.min(page, pages - 1)
+  const shown = (nodes || []).slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE)
+%%step Draw only this page
+%%find
+              {nodes.map((n) => <GpuCard key={n.id} node={n} mine={n.host_id === user.id} />)}
+            </div>
+          )}
+%%replace
+              {shown.map((n) => <GpuCard key={n.id} node={n} mine={n.host_id === user.id} />)}
+            </div>
+          )}
+          {pages > 1 && (
+            <div className="between" style={{ marginTop: 16 }}>
+              <button className="btn btn-outline btn-sm" disabled={current === 0} onClick={() => setPage(current - 1)}>Previous</button>
+              <span className="muted">Page {current + 1} of {pages}</span>
+              <button className="btn btn-outline btn-sm" disabled={current === pages - 1} onClick={() => setPage(current + 1)}>Next</button>
+            </div>
+          )}
+%%page /marketplace | 2 | Page 1 of 2
+%%js
+click('Next'); await until(() => text().includes('Page 2 of 2')); return document.querySelectorAll('.gpu-card').length === 2
+%%check
+Click Next. The last 2 of the 8 practice GPUs appear.
+%%tip
+If you are asked to do it in the backend, use the recipe "Add limit and offset to the API".
+
+%%recipe f1-field-column | Add a new field to a GPU (Location), new column
+%%feature F1
+%%layers Database API Backend Frontend
+%%ask add a field; new column; new column in database; add location; add description; add input to form; store extra information; alter table; operating system; brand; internet speed
+%%what
+A new "Location" box in the node form that is saved in the database and shown on the card and the GPU page. This is the complete path from form to database and back.
+%%file backend/models.py
+%%step Add the column to the model
+%%find
+    driver_version = Column(String(40), nullable=True)
+%%after
+    location = Column(String(100), nullable=True)
+%%run cd G:\Tensorgrid\backend ; python ..\MEH-docs\templates\add_column.py nodes location "VARCHAR(100)"
+%%step Add the column to the real table. Run this in a terminal, because create_all never changes an old table.
+%%file backend/schemas.py
+%%step Accept it when a node is created
+%%find
+    accept_new_rentals: bool = True
+%%before
+    location: str = Field(default="", max_length=100)
+%%step Accept it when a node is edited
+%%find
+    python_versions: list[str] | None = Field(default=None, min_length=1, max_length=10)
+%%after
+    location: str | None = Field(default=None, max_length=100)
+%%step Allow the API to return it
+%%find
+    verification_status: Literal["pending", "verified", "mismatch"]
+%%before
+    location: str = ""
+%%file backend/routers/nodes.py
+%%step Put it in the answer
+%%find
+        "free_disk_gb": node.free_disk_gb,
+%%after
+        "location": node.location or "",
+%%step Save it for a new node
+%%find
+        free_disk_gb=payload.free_disk_gb,
+%%after
+        location=payload.location,
+%%file frontend/src/features/marketplace/NodeForm.jsx
+%%step Starting value
+%%find
+const EMPTY = {
+%%after
+  location: '',
+%%step Send it to the API
+%%find
+    free_disk_gb: Number(v.free_disk_gb),
+%%after
+    location: v.location.trim(),
+%%step Draw the input
+%%find
+            <Field label="System RAM (GB)" error={errors.system_ram_gb}>
+%%before
+            <Field label="Location" error={errors.location}>
+              <input className={inputCls('location')} value={v.location} onChange={set('location')}
+                placeholder="e.g. Dhaka" maxLength={100} aria-label="Location" />
+            </Field>
+%%file frontend/src/features/marketplace/NodeDetail.jsx
+%%step Show it on the GPU page
+%%find
+              <Spec k="CPU cores" v={node.cpu_cores} />
+%%before
+              <Spec k="Location" v={node.location || 'Not set'} />
+%%file frontend/src/features/marketplace/Marketplace.jsx
+%%step Show it on the card
+%%find
+        <VerificationBadge status={node.verification_status} />
+%%before
+        {node.location && <span>· {node.location}</span>}
+%%test
+def test_it(client, two_hosts):
+    a = two_hosts["a"]
+    n = client.post("/nodes", json={**NODE, "location": "Dhaka"}, headers=a).json()
+    assert n["location"] == "Dhaka"
+    assert client.put(f"/nodes/{n['id']}", json={"location": ""}, headers=a).json()["location"] == ""
+    assert client.post("/nodes", json=NODE, headers=a).json()["location"] == ""
+%%page /host/nodes/1/edit | 3 | Location
+%%js
+await until(() => document.querySelector('[aria-label="Hourly rate in BDT"]').value); await type('[aria-label="Location"]', 'Chattogram'); click('Save changes'); await until(() => text().includes('Changes saved')); const n = await (await fetch('/api/nodes/1', { headers: { Authorization: 'Bearer ' + localStorage.tg_token } })).json(); return n.location === 'Chattogram'
+%%check
+Edit a node, type a location, save, and open the GPU page.
+%%tip
+Number field: model `Column(Integer, nullable=True)`, column type `INTEGER`, schemas `int | None = Field(default=None, ge=0)`, and in `toPayload` use `v.speed === '' ? null : Number(v.speed)`. Then also allow null in `update_node`: `field not in ("temperature_limit_c", "speed")`.
+Dropdown field: copy the Python version dropdown from "Add a dropdown filter".
+No access to change the table? Use the next recipe (new table) instead.
+%%say
+One field goes through six places: form → JSON → Pydantic schema (checks it) → SQLAlchemy model → database column → `_serialize` and `NodePublic` → screen. If a field is missing in `NodePublic`, FastAPI silently removes it from the answer.
+
+%%recipe f1-field-table | Add a new field to a GPU without changing the old table
+%%feature F1
+%%layers Database API Backend Frontend
+%%ask new field without alter table; separate table; one to one table; relationship; no migration; extra table
+%%what
+The same Location field, but stored in a new one-to-one table. `create_all` makes new tables by itself, so no ALTER TABLE is needed. This is how the project stores the training folder.
+%%file backend/models.py
+%%step Create the new table
+%%find
+class Rental(Base):
+%%before
+class NodeExtra(Base):
+    """Extra listing details. A separate table, so the nodes table does not change."""
+    __tablename__ = "node_extras"
+
+    node_id = Column(Integer, ForeignKey("nodes.id"), primary_key=True)
+    location = Column(String(100), nullable=True)
+
+
+%%step Connect it to Node
+%%find
+    host = relationship("User", back_populates="nodes", foreign_keys=[host_id])
+%%after
+    extra = relationship("NodeExtra", uselist=False, lazy="selectin", cascade="all, delete-orphan")
+%%step Make node.location read and write the new table
+%%find
+    def _set_disk(self, field, value):
+%%before
+    @property
+    def location(self):
+        return self.extra.location if self.extra else None
+
+    @location.setter
+    def location(self, value):
+        if self.extra is None:
+            self.extra = NodeExtra()
+        self.extra.location = value
+
+%%include f1-field-column | not backend/models.py
+%%check
+Restart the backend. The table `node_extras` is created at start. Everything else is the same as the column version.
+%%say
+`create_all()` creates missing tables but never alters existing ones. A one-to-one table avoids a migration on the shared database. The `@property` hides this, so the rest of the code just uses `node.location`.
+
+%%recipe f1-rule-ram-vram | Add a rule between two fields (RAM must be at least VRAM)
+%%feature F1
+%%layers API Backend Frontend
+%%ask RAM to VRAM bottleneck validation; validation between two fields; cross field validation; business rule; custom error message
+%%what
+A node with less system RAM than VRAM slows training down. The first project proposal lists this "RAM-to-VRAM bottleneck validation". The SRS does not ask for it, and it is not in the code yet.
+%%file backend/schemas.py
+%%step Check new nodes
+%%find
+class NodeUpdate(BaseModel):
+%%before
+    @model_validator(mode="after")
+    def _ram_covers_vram(self):
+        if self.system_ram_gb < self.vram_gb:
+            raise ValueError("System RAM must be at least as large as the GPU's VRAM.")
+        return self
+
+
+%%file backend/routers/nodes.py
+%%step Check edited nodes
+%%find
+    if before != registered(node):
+%%before
+    if node.system_ram_gb < node.vram_gb:
+        raise HTTPException(status_code=422, detail="System RAM must be at least as large as the GPU's VRAM.")
+%%file frontend/src/features/marketplace/NodeForm.jsx
+%%step Show the message under the field
+%%find
+  if (v.python_versions.length === 0) e.python_versions = 'Offer at least one Python version.'
+%%after
+  if (!e.system_ram_gb && !e.vram_gb && Number(v.system_ram_gb) < Number(v.vram_gb)) {
+    e.system_ram_gb = "System RAM must be at least as large as the GPU's VRAM."
+  }
+%%test
+def test_it(client, two_hosts):
+    a = two_hosts["a"]
+    bad = client.post("/nodes", json={**NODE, "system_ram_gb": 8}, headers=a)
+    assert bad.status_code == 422 and "System RAM" in bad.text
+    nid = client.post("/nodes", json=NODE, headers=a).json()["id"]
+    assert client.put(f"/nodes/{nid}", json={"system_ram_gb": 8}, headers=a).status_code == 422
+    assert client.get(f"/nodes/{nid}", headers=a).json()["system_ram_gb"] == 64
+%%page /host/nodes/1/edit | 3 | System RAM
+%%js
+await until(() => document.querySelector('[aria-label="Hourly rate in BDT"]').value); const ram = [...document.querySelectorAll('.field')].find(x => x.textContent.startsWith('System RAM')).querySelector('input'); set(ram, '8'); click('Save changes'); await until(() => text().includes('System RAM must be at least')); return true
+%%check
+Edit a node with 24 GB VRAM and set the RAM to 8.
+%%say
+The frontend check is for a fast message. The backend check is the real protection. An edit can send only one field, so the edit rule is checked in `update_node`, where the old and the new values are both known.
+
+%%recipe f1-change-limits | Change a validation limit (minimum hourly rate ৳10)
+%%feature F1
+%%layers API Backend Frontend
+%%ask change validation; minimum price; maximum price; change limit; min value; max value; required; text length
+%%what
+Changes the lowest allowed rate from ৳0.01 to ৳10 in all three places.
+%%file backend/schemas.py
+%%step New nodes
+%%find
+    hourly_rate: Decimal = Field(gt=0, le=100000, decimal_places=2, description="BDT per hour")
+%%replace
+    hourly_rate: Decimal = Field(ge=10, le=100000, decimal_places=2, description="BDT per hour")
+%%step Edited nodes
+%%find
+    hourly_rate: Decimal | None = Field(default=None, gt=0, le=100000, decimal_places=2)
+    temperature_limit_c: int | None = Field(default=None, ge=50, le=100)
+%%replace
+    hourly_rate: Decimal | None = Field(default=None, ge=10, le=100000, decimal_places=2)
+    temperature_limit_c: int | None = Field(default=None, ge=50, le=100)
+%%file frontend/src/features/marketplace/NodeForm.jsx
+%%step The message in the form
+%%find
+  if (!/^\d+(\.\d{1,2})?$/.test(v.hourly_rate) || rate <= 0 || rate > 100000) {
+    e.hourly_rate = 'Enter ৳0.01 to ৳100,000 with up to two decimal places.'
+%%replace
+  if (!/^\d+(\.\d{1,2})?$/.test(v.hourly_rate) || rate < 10 || rate > 100000) {
+    e.hourly_rate = 'Enter ৳10 to ৳100,000 with up to two decimal places.'
+%%test
+def test_it(client, two_hosts):
+    post = lambda rate: client.post("/nodes", json={**NODE, "hourly_rate": rate}, headers=two_hosts["a"])
+    assert (post(9).status_code, post(10).status_code) == (422, 201)
+%%page /host/nodes/1/edit | 3 | Hourly rate
+%%js
+await until(() => document.querySelector('[aria-label="Hourly rate in BDT"]').value); await type('[aria-label="Hourly rate in BDT"]', '5'); click('Save changes'); await until(() => text().includes('Enter ৳10 to')); return true
+%%skiptests test_f1_nodes.py::test_only_owner_can_edit_or_remove
+%%check
+Try to save a rate of 5. One old test sends a rate of 1, so it needs a new number after this change.
+%%tip
+Pydantic words: `ge` ≥ · `gt` > · `le` ≤ · `lt` < · `min_length` · `max_length` · `pattern` (regex). A field without a default is required.
+The Pricing page (Member 2) uses `PricingUpdate` in schemas.py. Change that too if the rule must apply everywhere.
+
+%%recipe f1-cost-calculator | Add a cost calculator to the GPU page
+%%feature F1
+%%layers Frontend
+%%ask calculate cost; cost calculator; total price for hours; live calculation; estimate price; discount
+%%what
+The user types hours and sees the total price immediately, with 10% off from 24 hours (a display example only, billing does not change).
+%%file frontend/src/features/marketplace/NodeDetail.jsx
+%%step Import useState
+%%find
+import { Link, useParams } from 'react-router-dom'
+%%before
+import { useState } from 'react'
+%%step Add a small component
+%%find
+export default function NodeDetail() {
+%%before
+function CostCalculator({ rate }) {
+  const [hours, setHours] = useState('1')
+  const n = Number(hours)
+  const valid = Number.isInteger(n) && n > 0
+  const total = n * rate * (n >= 24 ? 0.9 : 1)
+  return (
+    <div>
+      <label htmlFor="calc-hours" className="muted">Estimate the cost for how many hours?</label>
+      <input id="calc-hours" className="input" type="number" min="1" value={hours} onChange={(e) => setHours(e.target.value)} />
+      <p className="help">{valid ? <>Total: <b>{bdt(total)}</b>{n >= 24 && ' (10% long-rental discount)'}</> : 'Enter a whole number of hours.'}</p>
+    </div>
+  )
+}
+
+%%step Show it under the price
+%%find
+            <div className="price" style={{ fontSize: 30 }}>{bdt(node.hourly_rate)}<span className="u">/hr</span></div>
+%%after
+            <CostCalculator rate={node.hourly_rate} />
+%%page /marketplace/1 | 2 | Estimate the cost
+%%js
+await type('#calc-hours', '10'); await until(() => text().includes('৳950')); await type('#calc-hours', '0'); await until(() => text().includes('Enter a whole number')); return true
+%%check
+Open a GPU and type `10`. The total is 10 × the hourly rate.
+%%say
+`useState` stores the typed hours. The total is not stored: it is calculated on every render, so it can never be out of date.
+
+%%recipe f1-favourites | Save favourite GPUs (new table, API and button)
+%%feature F1
+%%layers Database API Backend Frontend
+%%ask favourite; favorite; wishlist; bookmark; save node; like button; heart button; new table; many to many
+%%what
+A heart button on each card, stored in a new table, plus a "Favourites only" switch.
+%%file backend/models.py
+%%step Create the table
+%%find
+class Rental(Base):
+%%before
+class NodeFavorite(Base):
+    """One row = one user saved one node."""
+    __tablename__ = "node_favorites"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    node_id = Column(Integer, ForeignKey("nodes.id"), primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+%%file backend/routers/nodes.py
+%%step Import the model
+%%find
+from models import Node, NodeVerification, Rental, User, WorkspaceViolation
+%%replace
+from models import Node, NodeFavorite, NodeVerification, Rental, User, WorkspaceViolation
+%%step Add the three endpoints (they must be above /{node_id})
+%%find
+@router.get("/worker-agent.zip", summary="Download the worker with setup instructions")
+%%before
+@router.get("/favorites", summary="Ids of the nodes I saved")
+def my_favorites(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return [row.node_id for row in db.query(NodeFavorite).filter_by(user_id=user.id)]
+
+
+@router.put("/{node_id}/favorite", summary="Save a node")
+def add_favorite(node_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    node = db.get(Node, node_id)
+    if node is None or node.status in HIDDEN:
+        raise HTTPException(status_code=404, detail="Node not found.")
+    if not db.get(NodeFavorite, (user.id, node_id)):
+        db.add(NodeFavorite(user_id=user.id, node_id=node_id))
+        db.commit()
+    return {"node_id": node_id, "favorite": True}
+
+
+@router.delete("/{node_id}/favorite", summary="Remove a saved node")
+def remove_favorite(node_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    db.query(NodeFavorite).filter_by(user_id=user.id, node_id=node_id).delete()
+    db.commit()
+    return {"node_id": node_id, "favorite": False}
+
+
+%%step Clean up when a node is deleted
+%%find
+        db.delete(node)
+%%before
+        db.query(NodeFavorite).filter_by(node_id=node_id).delete()
+%%file frontend/src/features/marketplace/Marketplace.jsx
+%%step Import the API helper
+%%find
+import { useAuth } from '../../core/auth'
+%%before
+import { api } from '../../core/api'
+%%step Let the card know if it is saved
+%%find
+function GpuCard({ node, mine }) {
+%%replace
+function GpuCard({ node, mine, saved, onSave }) {
+%%step Draw the heart
+%%find
+        <span className="gpu-name">{node.gpu_model}</span>
+%%replace
+        <span className="gpu-name">{node.gpu_model}{' '}
+          <button className="btn-link" onClick={onSave} aria-label={`${saved ? 'Unsave' : 'Save'} ${node.gpu_model}`}>{saved ? '♥' : '♡'}</button>
+        </span>
+%%step Load my favourites and add the click function
+%%find
+  const available = ready?.length ?? 0
+%%after
+  const favorites = useSnapshot(['/nodes/favorites'])
+  const savedIds = favorites.data?.[0] || []
+  const [savedOnly, setSavedOnly] = useState(false)
+  const toggleSaved = async (id) => {
+    await api(`/nodes/${id}/favorite`, { method: savedIds.includes(id) ? 'DELETE' : 'PUT' })
+    favorites.reload()
+  }
+%%step Pass them to each card
+%%find
+              {nodes.map((n) => <GpuCard key={n.id} node={n} mine={n.host_id === user.id} />)}
+%%replace
+              {nodes.filter((n) => !savedOnly || savedIds.includes(n.id)).map((n) => <GpuCard key={n.id} node={n}
+                mine={n.host_id === user.id} saved={savedIds.includes(n.id)} onSave={() => toggleSaved(n.id)} />)}
+%%step Add the switch
+%%find
+            <div className="section-title">Availability</div>
+%%after
+            <div className="between" style={{ fontSize: 13, marginBottom: 12 }}>
+              <span>Favourites only ({savedIds.length})</span>
+              <Switch on={savedOnly} onChange={setSavedOnly} label="Favourites only" />
+            </div>
+%%test
+def test_it(client, two_hosts):
+    a, r = two_hosts["a"], two_hosts["r"]
+    nid = client.post("/nodes", json=NODE, headers=a).json()["id"]
+    for _ in range(2):                                     # saving twice is harmless
+        assert client.put(f"/nodes/{nid}/favorite", headers=r).status_code == 200
+    assert client.get("/nodes/favorites", headers=r).json() == [nid]
+    assert client.get("/nodes/favorites", headers=a).json() == []
+    assert client.put("/nodes/999/favorite", headers=r).status_code == 404
+    client.delete(f"/nodes/{nid}/favorite", headers=r)
+    assert client.get("/nodes/favorites", headers=r).json() == []
+    client.put(f"/nodes/{nid}/favorite", headers=r)
+    assert client.delete(f"/nodes/{nid}", headers=a).status_code == 200
+%%page /marketplace | 2 | Favourites only (0)
+%%js
+const heart = () => document.querySelector('[aria-label^="Save "]'); await until(heart); heart().click(); await until(() => text().includes('Favourites only (1)')); document.querySelector('[aria-label="Favourites only"]').click(); await until(() => document.querySelectorAll('.gpu-card').length === 1); return true
+%%check
+Restart the backend so the table is created. Click a heart, refresh the page, and it is still filled.
+%%say
+This is a many-to-many relation: many users can save many nodes. The two columns together are the primary key, so the same user cannot save the same node twice. `/favorites` must be above `/{node_id}`, because FastAPI checks routes from top to bottom and would read "favorites" as a node id.
+%%tip
+Undo in the database: `DROP TABLE node_favorites;`
+
+%%recipe f1-reviews | Add ratings and reviews for a GPU
+%%feature F1
+%%layers Database API Backend Frontend
+%%ask rating; review; stars; feedback; comment on node; average rating; only renters can review
+%%what
+Researchers who completed a rental can give 1 to 5 stars and a comment. The GPU page shows the average.
+%%file backend/models.py
+%%step Create the table
+%%find
+class Rental(Base):
+%%before
+class NodeReview(Base):
+    """One review per user per node."""
+    __tablename__ = "node_reviews"
+    __table_args__ = (UniqueConstraint("node_id", "user_id"),)
+
+    id = Column(Integer, primary_key=True)
+    node_id = Column(Integer, ForeignKey("nodes.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    stars = Column(Integer, nullable=False)
+    comment = Column(String(500), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+%%file backend/schemas.py
+%%step Describe and check the input
+%%find
+# ───────────────────────── F8 · Jobs ─────────────────────────
+%%before
+class ReviewIn(BaseModel):
+    stars: int = Field(ge=1, le=5)
+    comment: str | None = Field(default=None, max_length=500)
+
+
+%%file backend/routers/nodes.py
+%%step Import the model and the schema
+%%find
+from models import Node, NodeVerification, Rental, User, WorkspaceViolation
+from schemas import NodeCreate, NodeOwner, NodePublic, NodeUpdate
+%%replace
+from models import Node, NodeReview, NodeVerification, Rental, User, WorkspaceViolation
+from schemas import NodeCreate, NodeOwner, NodePublic, NodeUpdate, ReviewIn
+%%step Add the endpoints
+%%find
+@router.get("/{node_id}", response_model=NodePublic, summary="Node detail")
+%%before
+def _has_rented(db, user, node_id):
+    return db.query(Rental.id).filter_by(node_id=node_id, renter_id=user.id, status="completed").first() is not None
+
+
+@router.get("/{node_id}/reviews", summary="Reviews and average rating")
+def list_reviews(node_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = (db.query(NodeReview, User.full_name).join(User, User.id == NodeReview.user_id)
+            .filter(NodeReview.node_id == node_id).order_by(NodeReview.created_at.desc()).all())
+    return {
+        "average": round(sum(r.stars for r, _ in rows) / len(rows), 1) if rows else None,
+        "count": len(rows), "can_review": _has_rented(db, user, node_id),
+        "items": [{"id": r.id, "stars": r.stars, "comment": r.comment, "name": name, "created_at": r.created_at}
+                  for r, name in rows],
+    }
+
+
+@router.post("/{node_id}/reviews", status_code=201, summary="Add or change my review")
+def save_review(node_id: int, payload: ReviewIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if not _has_rented(db, user, node_id):
+        raise HTTPException(status_code=403, detail="Only researchers who completed a rental can review this node.")
+    review = db.query(NodeReview).filter_by(node_id=node_id, user_id=user.id).first()
+    if review is None:
+        review = NodeReview(node_id=node_id, user_id=user.id)
+        db.add(review)
+    review.stars, review.comment = payload.stars, payload.comment
+    db.commit()
+    return list_reviews(node_id, db, user)
+
+
+%%file frontend/src/features/marketplace/Reviews.jsx
+%%step Create this new file
+%%new
+import { useState } from 'react'
+import { api } from '../../core/api'
+import { timeAgo } from '../../core/format'
+import { Alert } from '../../core/ui'
+import { useFetch } from '../../core/useFetch'
+
+const starText = (n) => '★'.repeat(n) + '☆'.repeat(5 - n)
+
+export default function Reviews({ nodeId }) {
+  const { data, error, setData } = useFetch(`/nodes/${nodeId}/reviews`)
+  const [stars, setStars] = useState(5)
+  const [comment, setComment] = useState('')
+  const [problem, setProblem] = useState(null)
+
+  const submit = async (e) => {
+    e.preventDefault()
+    setProblem(null)
+    try {
+      setData(await api(`/nodes/${nodeId}/reviews`, { method: 'POST', body: { stars, comment: comment.trim() || null } }))
+      setComment('')
+    } catch (err) {
+      setProblem(err.message)
+    }
+  }
+
+  return (
+    <div className="card">
+      <div className="section-title">Reviews {data?.count > 0 && `· ${data.average} / 5 (${data.count})`}</div>
+      <Alert>{error || problem}</Alert>
+      {data?.count === 0 && <p className="muted">No reviews yet.</p>}
+      {data?.items.map((r) => (
+        <div key={r.id} style={{ marginBottom: 12 }}>
+          <div className="between"><b>{starText(r.stars)} {r.name}</b><small className="muted">{timeAgo(r.created_at)}</small></div>
+          {r.comment && <div>{r.comment}</div>}
+        </div>
+      ))}
+      {data?.can_review && (
+        <form onSubmit={submit} className="stack" style={{ gap: 10 }}>
+          <select className="select" value={stars} onChange={(e) => setStars(Number(e.target.value))} aria-label="Stars">
+            {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{starText(n)}</option>)}
+          </select>
+          <textarea className="input" maxLength={500} placeholder="How was this GPU?" value={comment} onChange={(e) => setComment(e.target.value)} />
+          <button className="btn btn-primary">Save review</button>
+        </form>
+      )}
+    </div>
+  )
+}
+%%file frontend/src/features/marketplace/NodeDetail.jsx
+%%step Import it
+%%find
+import { Reputation } from './Marketplace'
+%%after
+import Reviews from './Reviews'
+%%step Show it on the GPU page
+%%find
+          <div className="card stack">
+            <div className="section-title">Node reputation</div>
+%%before
+          <Reviews nodeId={node.id} />
+%%test
+def test_it(client, db, two_hosts):
+    a, r = two_hosts["a"], two_hosts["r"]
+    nid = client.post("/nodes", json=NODE, headers=a).json()["id"]
+    url = f"/nodes/{nid}/reviews"
+    assert client.post(url, json={"stars": 5}, headers=r).status_code == 403
+    renter = db.query(User).filter_by(email="res@x.com").one()
+    db.add(Rental(node_id=nid, renter_id=renter.id, hours=1, locked_rate=95, max_cost=95, status="completed"))
+    db.commit()
+    assert client.post(url, json={"stars": 6}, headers=r).status_code == 422
+    assert client.post(url, json={"stars": 2}, headers=r).status_code == 201
+    got = client.post(url, json={"stars": 4, "comment": "Good"}, headers=r).json()
+    assert (got["average"], got["count"], got["items"][0]["comment"]) == (4, 1, "Good")
+%%page /marketplace/4 | 2 | No reviews yet
+%%js
+await type('textarea', 'Very fast'); click('Save review'); await until(() => text().includes('Very fast') && /5 \/ 5 \(1\)/i.test(text())); return true
+%%check
+Restart the backend. In the practice data, Shahriar completed a rental on the RTX 3090, so the form appears there and not on other GPUs.
+%%say
+The rule "only people who rented it can review it" is checked in the backend. Hiding the form in React is only for comfort, because anyone can call the API directly. The unique constraint allows one review per user and node.
+
+%%recipe f1-sort | Add new sort options (RAM, newest, most reliable)
+%%feature F1
+%%layers API Backend Frontend
+%%ask sort by RAM; sort by newest; sort by reliability; sort by rating; add sorting; sort by date; order by
+%%what
+Three new choices in the sort dropdown. RAM and newest are sorted by the database. Reliability is calculated, so it is sorted in Python.
+%%file backend/routers/nodes.py
+%%step Add the new orders
+%%find
+    "vram_asc": Node.vram_gb.asc(),
+%%after
+    "ram_desc": Node.system_ram_gb.desc(),
+    "newest": Node.created_at.desc(),
+    "reliable": Node.id.asc(),          # real order is applied below
+%%step Allow every key of SORTS in the URL
+%%find
+    sort: str = Query(default="price_asc", pattern="^(price_asc|price_desc|vram_desc|vram_asc)$"),
+%%replace
+    sort: str = Query(default="price_asc", pattern="^(" + "|".join(SORTS) + ")$"),
+%%step Sort by the calculated reliability
+%%find
+    rep = _host_reputation(db, {n.host_id for n in nodes})
+%%after
+    if sort == "reliable":
+        nodes.sort(key=lambda n: rep.get(n.host_id, (None, 0))[0] or 0, reverse=True)
+%%file frontend/src/features/marketplace/Marketplace.jsx
+%%step Show them in the dropdown
+%%find
+  ['vram_asc', 'VRAM: low to high'],
+%%after
+  ['ram_desc', 'System RAM: high to low'],
+  ['newest', 'Newest first'],
+  ['reliable', 'Most reliable host'],
+%%test
+def test_it(client, db, two_hosts):
+    for who, gpu, ram in [("a", "RTX 3060", 16), ("b", "RTX 4090", 64)]:
+        client.post("/nodes", json={**NODE, "gpu_model": gpu, "system_ram_gb": ram}, headers=two_hosts[who])
+    db.query(Node).filter_by(gpu_model="RTX 4090").update({Node.sessions_count: 10})
+    db.commit()
+    first = lambda s: client.get("/nodes?sort=" + s, headers=two_hosts["r"]).json()[0]["gpu_model"]
+    assert first("ram_desc") == first("reliable") == "RTX 4090"
+    assert client.get("/nodes?sort=newest", headers=two_hosts["r"]).status_code == 200
+%%page /marketplace | 2 | Marketplace
+%%js
+await pick('[aria-label="Sort nodes"]', 'ram_desc'); await until(() => document.querySelector('.gpu-name').textContent === 'RTX A6000'); return true
+%%check
+Choose "System RAM: high to low". The RTX A6000 comes first.
+%%tip
+Any column works: `"cores_desc": Node.cpu_cores.desc()` plus one line in the frontend `SORTS` list. The key must be the same in both files.
+
+%%recipe f8-csv | Export a table to CSV (Excel)
+%%feature F8
+%%layers Frontend
+%%ask export CSV; download excel; export jobs; download report; export nodes
+%%what
+A reusable helper plus a button that downloads the jobs you currently see.
+%%file frontend/src/core/csv.js
+%%step Create this new file
+%%new
+// Download a list of objects as a CSV file that Excel can open.
+export function downloadCsv(filename, rows) {
+  if (!rows.length) return
+  const clean = (v) => {
+    let s = v == null ? '' : String(v)
+    if (/^[=+\-@]/.test(s)) s = `'${s}`          // Excel must not run text as a formula
+    return `"${s.replace(/"/g, '""')}"`
+  }
+  const head = Object.keys(rows[0])
+  const lines = [head, ...rows.map((r) => head.map((k) => r[k]))].map((line) => line.map(clean).join(','))
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }))
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
+%%file frontend/src/features/jobs/MyJobs.jsx
+%%step Import it
+%%find
+import { useFetch } from '../../core/useFetch'
+%%after
+import { downloadCsv } from '../../core/csv'
+%%step Add the button
+%%find
+          <Link className="btn btn-outline" to="/jobs/queue">Job queue</Link>
+%%before
+          <button className="btn btn-outline" disabled={!visible.length} onClick={() => downloadCsv('my-jobs.csv',
+            visible.map((j) => ({ id: j.id, name: j.name, gpu: j.node_gpu_model, status: j.status, seconds: j.duration_seconds, finished: j.finished_at })))}>Export CSV</button>
+%%page /jobs | 2 | Export CSV
+%%js
+let saved; URL.createObjectURL = (b) => { saved = b; return 'blob:x' }; await until(() => text().includes('bert-classifier')); click('Export CSV'); const csv = await saved.text(); return csv.includes('"name"') && csv.includes('"bert-classifier"')
+%%tip
+For My Nodes, import the same helper in MyNodes.jsx and call it with `list.map((n) => ({ gpu: n.gpu_model, vram: n.vram_gb, rate: n.hourly_rate, status: n.status }))`. Never export `agent_api_key`.
+
+%%recipe f8-rename | Rename a job (PATCH endpoint and button)
+%%feature F8
+%%layers API Backend Frontend
+%%ask edit job; rename; update job name; patch endpoint; edit button; update operation
+%%what
+A Rename button on the job page. This is the example for any "edit one value" task.
+%%file backend/schemas.py
+%%step Describe and check the input
+%%find
+class JobOut(BaseModel):
+%%before
+class JobRename(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=120)
+
+
+%%file backend/routers/jobs.py
+%%step Import it
+%%find
+from schemas import JobCreate, JobOut, QueueOrder, QueueSettings
+%%replace
+from schemas import JobCreate, JobOut, JobRename, QueueOrder, QueueSettings
+%%step Add the endpoint
+%%find
+@router.get("/{job_id}/studio", tags=["F9 · Training Studio"], summary="Rental, telemetry and saved files for my job")
+%%before
+@router.patch("/{job_id}", response_model=JobOut, summary="Rename my job")
+def rename_job(job_id: int, payload: JobRename, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    job = _owned(db, user, job_id, lock=True)
+    job.name = payload.name
+    db.commit()
+    return get_job(job.id, db, user)
+
+
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Add the click function
+%%find
+  const results = <Results files={files} job={job} live={live} />
+%%before
+  const rename = async () => {
+    const name = window.prompt('New job name', job.name)
+    if (!name?.trim() || name === job.name) return
+    setProblem(null)
+    try {
+      await api('/jobs/' + id, { method: 'PATCH', body: { name } })
+      setNotice('Job renamed.')
+      reload()
+    } catch (e) {
+      setProblem(e.message)
+    }
+  }
+
+%%step Add the button
+%%find
+          {rental && (live || draft || job.status === 'interrupted') &&
+%%before
+          <button className="btn btn-ghost" onClick={rename}>Rename</button>
+%%test
+def test_it(client, project):
+    owner, other, _, _, spec = project
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    assert client.patch(f"/jobs/{jid}", json={"name": " New "}, headers=owner).json()["name"] == "New"
+    assert client.patch(f"/jobs/{jid}", json={"name": "  "}, headers=owner).status_code == 422
+    assert client.patch(f"/jobs/{jid}", json={"name": "X"}, headers=other).status_code == 404
+%%page /jobs/1 | 2 | Rename
+%%js
+window.prompt = () => 'renamed-job'; click('Rename'); await until(() => text().includes('renamed-job') && text().includes('Job renamed')); return true
+%%say
+PATCH changes part of a record, PUT replaces it. `_owned()` makes sure that the job belongs to the signed-in user. Otherwise it answers 404, so nobody can learn which job ids exist.
+
+%%recipe f8-unique-name | Do not allow two open jobs with the same name
+%%feature F8
+%%layers API Backend
+%%ask duplicate name; unique job name; prevent duplicate; already exists; 409 conflict
+%%what
+The API refuses a new job if the user already has a draft, queued or running job with that name.
+%%file backend/routers/jobs.py
+%%step Check after the normal validation
+%%find
+    _validate(db, user, payload)
+%%after
+    same = (db.query(Job.id).filter_by(user_id=user.id, name=payload.name)
+            .filter(Job.status.in_(("draft", "queued", "running"))).first())
+    if same:
+        raise HTTPException(409, f"You already have an open job named '{payload.name}'.")
+%%test
+def test_it(client, project):
+    owner, _, _, _, spec = project
+    assert client.post("/jobs", headers=owner, json=spec).status_code == 201
+    assert client.post("/jobs", headers=owner, json=spec).status_code == 409
+    assert client.post("/jobs", headers=owner, json={**spec, "name": "Other"}).status_code == 201
+%%skiptests test_f8_jobs.py test_job_queue.py
+%%check
+Submit the same name twice. Some old tests reuse one job name on purpose, so they fail after this change. That is expected.
+
+%%recipe f8-notes | Add a private note to a job (new table)
+%%feature F8
+%%layers Database API Backend Frontend
+%%ask job note; comment on job; description; tags; text area; one to one table; save text
+%%what
+A text box on the job page, saved in its own table.
+%%file backend/models.py
+%%step Create the table
+%%find
+class RentalQueue(Base):
+%%before
+class JobNote(Base):
+    __tablename__ = "job_notes"
+
+    job_id = Column(Integer, ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    text = Column(String(1000), nullable=False, default="")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+%%file backend/schemas.py
+%%step Describe the input
+%%find
+class JobOut(BaseModel):
+%%before
+class JobNoteIn(BaseModel):
+    text: str = Field(max_length=1000)
+
+
+%%file backend/routers/jobs.py
+%%step Import both
+%%find
+from models import JobOutput, JobRecovery, Job, JobLog, JobRun, Node, QueueEntry, Rental, User, Workspace
+%%replace
+from models import JobNote, JobOutput, JobRecovery, Job, JobLog, JobRun, Node, QueueEntry, Rental, User, Workspace
+%%find
+from schemas import JobCreate, JobOut, QueueOrder, QueueSettings
+%%step Import the schema
+%%replace
+from schemas import JobCreate, JobNoteIn, JobOut, QueueOrder, QueueSettings
+%%step Add the endpoints
+%%find
+@router.get("/{job_id}/studio", tags=["F9 · Training Studio"], summary="Rental, telemetry and saved files for my job")
+%%before
+@router.get("/{job_id}/note", summary="Read my note")
+def get_note(job_id: int, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    _owned(db, user, job_id)
+    note = db.get(JobNote, job_id)
+    return {"text": note.text if note else "", "updated_at": note.updated_at if note else None}
+
+
+@router.put("/{job_id}/note", summary="Save my note")
+def save_note(job_id: int, payload: JobNoteIn, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    _owned(db, user, job_id)
+    note = db.get(JobNote, job_id) or JobNote(job_id=job_id)
+    note.text = payload.text.strip()
+    db.add(note)
+    db.commit()
+    return get_note(job_id, db, user)
+
+
+%%step Delete the note together with its job
+%%find
+    if not db.query(Job).filter(Job.id == job_id, Job.status.in_(("draft", "queued"))).delete():
+%%before
+    if db.get(Job, job_id).status in ("draft", "queued"):
+        db.query(JobNote).filter_by(job_id=job_id).delete()
+%%file frontend/src/features/jobs/JobNote.jsx
+%%step Create this new file
+%%new
+import { useEffect, useState } from 'react'
+import { api } from '../../core/api'
+import { timeAgo } from '../../core/format'
+import { Alert } from '../../core/ui'
+import { useFetch } from '../../core/useFetch'
+
+export default function JobNote({ id }) {
+  const { data, error, setData } = useFetch(`/jobs/${id}/note`)
+  const [text, setText] = useState('')
+  const [problem, setProblem] = useState(null)
+  useEffect(() => { if (data) setText(data.text) }, [data])      // fill the box when the note arrives
+
+  const save = async () => {
+    setProblem(null)
+    try {
+      setData(await api(`/jobs/${id}/note`, { method: 'PUT', body: { text } }))
+    } catch (e) {
+      setProblem(e.message)
+    }
+  }
+
+  return (
+    <section className="card stack" style={{ gap: 10 }}>
+      <div className="section-title" style={{ margin: 0 }}>My note</div>
+      <Alert>{error || problem}</Alert>
+      <textarea className="input" rows={3} maxLength={1000} aria-label="Job note" placeholder="What did you change in this run?"
+        value={text} disabled={!data} onChange={(e) => setText(e.target.value)} />
+      <div className="between">
+        <small className="muted">{data?.updated_at ? `Saved ${timeAgo(data.updated_at)}` : 'Not saved yet'}</small>
+        <button className="btn btn-outline btn-sm" disabled={!data || text === data.text} onClick={save}>Save note</button>
+      </div>
+    </section>
+  )
+}
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Import it
+%%find
+import Terminal from './Terminal'
+%%after
+import JobNote from './JobNote'
+%%step Show it on the page
+%%find
+      {draft ? <RunSpec job={job} /> : <>
+%%before
+      <div style={{ marginBottom: 16 }}><JobNote id={id} /></div>
+%%test
+def test_it(client, project):
+    owner, other, _, _, spec = project
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    url = f"/jobs/{jid}/note"
+    assert client.get(url, headers=owner).json()["text"] == ""
+    assert client.put(url, json={"text": " lr 0.1 "}, headers=owner).json()["text"] == "lr 0.1"
+    assert client.put(url, json={"text": "x" * 1001}, headers=owner).status_code == 422
+    assert client.get(url, headers=other).status_code == 404
+    assert client.delete(f"/jobs/{jid}", headers=owner).status_code == 200
+%%page /jobs/1 | 2 | My note ; Not saved yet
+%%js
+await type('[aria-label="Job note"]:not(:disabled)', 'Lower learning rate'); click('Save note'); await until(() => text().includes('Saved Just now')); return true
+%%check
+Restart the backend, write a note, save and refresh.
+
+%%recipe f8-form-field | Add a field to the New job form (Description), new column
+%%feature F8
+%%layers Database API Backend Frontend
+%%ask add field to job form; job description; new input in job; project name; save extra job data
+%%what
+A description that is typed in the New job form and shown on the job page.
+%%file backend/models.py
+%%step Add the column to the model
+%%find
+    checkpoint_dir = Column(String(120), default="checkpoints")
+%%after
+    description = Column(String(300), nullable=True)
+%%run cd G:\Tensorgrid\backend ; python ..\MEH-docs\templates\add_column.py jobs description "VARCHAR(300)"
+%%step Add the column to the real table. Run this in a terminal.
+%%file backend/schemas.py
+%%step Accept it
+%%find
+    checkpoint_dir: str = Field(default="checkpoints", min_length=1, max_length=120)
+%%after
+    description: str | None = Field(default=None, max_length=300)
+%%step Return it
+%%find
+    checkpoint_dir: str | None = None
+%%after
+    description: str | None = None
+%%file backend/routers/jobs.py
+%%step Put it in the answer
+%%find
+        "checkpoint_dir": job.checkpoint_dir,
+%%after
+        "description": job.description,
+%%file frontend/src/features/jobs/NewJob.jsx
+%%step Starting value (the submit code already sends every value of spec)
+%%find
+    output_dir: 'outputs', checkpoint_dir: 'checkpoints', ...changes,
+%%before
+    description: '',
+%%step Draw the input
+%%find
+            <div className="field"><label htmlFor="arguments">Arguments (optional)</label>
+%%before
+            <div className="field"><label htmlFor="description">Description (optional)</label>
+              <input className="input" {...field('description')} maxLength={300} placeholder="What is this run for?" /></div>
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Show it on the job page
+%%find
+        <dt>Python</dt><dd>{job.python_version}</dd>
+%%before
+        <dt>Description</dt><dd>{job.description || 'None'}</dd>
+%%test
+def test_it(client, project):
+    owner, _, _, _, spec = project
+    job = client.post("/jobs", headers=owner, json={**spec, "description": "Baseline"}).json()
+    assert job["description"] == "Baseline"
+    assert client.post("/jobs", headers=owner, json=spec).json()["description"] is None
+    assert client.post("/jobs", headers=owner, json={**spec, "description": "x" * 301}).status_code == 422
+%%page /jobs/new?rental_id=1&workspace_id=1 | 2 | Description (optional)
+%%mock
+/workspaces/1 => {"id":1,"name":"resnet-finetune","drive_folder_id":"x","drive_folder_path":"My Drive / research","files":[{"path":"train.py","copyable":true},{"path":"requirements.txt","copyable":true}],"truncated":false,"script":{"path":"train.py"},"script_missing":false}
+%%js
+let sent; const old = window.fetch; window.fetch = (u, o) => { if (String(u).endsWith('/api/jobs') && o?.method === 'POST') { sent = JSON.parse(o.body); return new Promise(() => {}) } return old(u, o) }; await type('#description', 'hello'); document.querySelector('button[value="draft"]').click(); await until(() => sent); return sent.description === 'hello'
+%%say
+`Job(**payload.model_dump(...))` copies every schema field into the model, so a new field with the same name in both places is saved without changing `create_job`.
+
+%%recipe f1-pause-button | Add a quick Pause / Resume button to My Nodes
+%%feature F1
+%%layers Frontend
+%%ask pause button; toggle button in table; enable disable node; quick action; new button that calls API
+%%what
+One click pauses or resumes new rentals, without opening the edit form. It uses the existing `PUT /nodes/{id}` API.
+%%file frontend/src/features/marketplace/MyNodes.jsx
+%%step Add the click function
+%%find
+  const list = nodes || []
+%%before
+  const togglePause = async (n) => {
+    setErr(null)
+    try {
+      await api(`/nodes/${n.id}`, { method: 'PUT', body: { accept_new_rentals: !n.accept_new_rentals } })
+      setMsg(`${n.gpu_model} ${n.accept_new_rentals ? 'is paused.' : 'takes rentals again.'}`)
+      reload()
+    } catch (e) {
+      setErr(e.message)
+    }
+  }
+
+%%step Add the button
+%%find
+                      <button className="btn btn-ghost btn-sm" onClick={() => setRemoving(n)}>Remove</button>
+%%before
+                      <button className="btn btn-ghost btn-sm" onClick={() => togglePause(n)}>{n.accept_new_rentals ? 'Pause' : 'Resume'}</button>
+%%page /host/nodes | 3 | Pause
+%%js
+click('Pause'); await until(() => text().includes('is paused.') && text().includes('Resume')); return true
+%%check
+Click Pause in My Nodes. The row shows "Not taking rentals".
+%%say
+This is the normal pattern for every button: call the API, show a message, then `reload()` to read the new data. Errors go to the red Alert.
+
+%%recipe f1-bulk-price | Change the price of all my nodes by a percentage
+%%feature F1
+%%layers API Backend Frontend
+%%ask bulk update; update many rows; increase price by percent; discount all nodes; mass update
+%%what
+The host enters a percentage such as `-10` or `15`. All of their nodes change at once. Running rentals keep their locked rate.
+%%file backend/schemas.py
+%%step Describe the input
+%%find
+# ───────────────────────── F8 · Jobs ─────────────────────────
+%%before
+class BulkPrice(BaseModel):
+    percent: float = Field(ge=-90, le=500, description="-10 means 10% cheaper")
+
+
+%%file backend/routers/nodes.py
+%%step Import it
+%%find
+from schemas import NodeCreate, NodeOwner, NodePublic, NodeUpdate
+%%replace
+from schemas import BulkPrice, NodeCreate, NodeOwner, NodePublic, NodeUpdate
+%%step Add the endpoint
+%%find
+def _own_node(node, host):
+%%before
+@router.post("/bulk-price", summary="Change the price of all my nodes by a percentage")
+def bulk_price(payload: BulkPrice, db: Session = Depends(get_db), host: User = Depends(require_host)):
+    nodes = db.query(Node).filter(Node.host_id == host.id, Node.status != "removed").with_for_update().all()
+    for node in nodes:
+        price = round(float(node.hourly_rate) * (1 + payload.percent / 100), 2)
+        node.hourly_rate = min(max(price, 0.01), 100000)
+    db.commit()
+    return {"updated": len(nodes)}
+
+
+%%file frontend/src/features/marketplace/MyNodes.jsx
+%%step Add the click function
+%%find
+  const list = nodes || []
+%%before
+  const changePrices = async () => {
+    const percent = Number(window.prompt('Change all prices by how many percent? Example: -10 or 15', '-10') || 0)
+    if (!percent) return
+    setErr(null)
+    try {
+      const r = await api('/nodes/bulk-price', { method: 'POST', body: { percent } })
+      setMsg(`Updated the price of ${r.updated} nodes.`)
+      reload()
+    } catch (e) {
+      setErr(e.message)
+    }
+  }
+
+%%step Add the button
+%%find
+        <div className="actions"><DownloadAgent />
+%%replace
+        <div className="actions"><DownloadAgent /><button className="btn btn-outline" onClick={changePrices}>Change all prices</button>
+%%test
+def test_it(client, two_hosts):
+    a, b = two_hosts["a"], two_hosts["b"]
+    for who in (a, a, b):
+        client.post("/nodes", json={**NODE, "hourly_rate": 100}, headers=who)
+    assert client.post("/nodes/bulk-price", json={"percent": -10}, headers=a).json() == {"updated": 2}
+    assert [n["hourly_rate"] for n in client.get("/nodes/mine", headers=a).json()] == [90, 90]
+    assert client.get("/nodes/mine", headers=b).json()[0]["hourly_rate"] == 100
+    assert client.post("/nodes/bulk-price", json={"percent": -95}, headers=a).status_code == 422
+%%page /host/nodes | 3 | Change all prices ; ৳95
+%%js
+window.prompt = () => '100'; click('Change all prices'); await until(() => text().includes('Updated the price of 8 nodes') && text().includes('৳190')); return true
+

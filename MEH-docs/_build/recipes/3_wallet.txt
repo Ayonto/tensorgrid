@@ -1,0 +1,723 @@
+%%recipe f7-limits | Change the top-up limits and the quick amounts
+%%feature F7
+%%layers API Frontend
+%%ask minimum top up; maximum deposit; change limit add funds; quick amount buttons; 10000 button; validation
+%%what
+The smallest top-up becomes ৳50 and the largest ৳100,000. The server checks it (`schemas.py`), and the page checks it too for a quick message.
+%%file backend/schemas.py
+%%step Change the rule on the server
+%%find
+    amount: Decimal = Field(ge=10, le=500000, decimal_places=2, description="Sandbox BDT")
+%%replace
+    amount: Decimal = Field(ge=50, le=100000, decimal_places=2, description="Sandbox BDT")
+%%file frontend/src/features/wallet/AddFunds.jsx
+%%step Change the check in the page
+%%find
+Number(amount) >= 10 && Number(amount) <= 500000
+%%replace
+Number(amount) >= 50 && Number(amount) <= 100000
+%%step Change the input limits
+%%find
+min="10" max="500000" step="0.01"
+%%replace
+min="50" max="100000" step="0.01"
+%%step Change the message
+%%find
+Enter ৳10 to ৳500,000 with up to two decimal places.
+%%replace
+Enter ৳50 to ৳100,000 with up to two decimal places.
+%%step Change the quick buttons
+%%find
+[500, 1000, 2000, 5000].map
+%%replace
+[500, 1000, 2000, 5000, 10000].map
+%%skiptests test_f7_payments.py
+%%test
+def test_it(client, market):
+    for amount in (49, 100001, "50.001"):
+        assert client.post("/wallet/add-funds", headers=market[0], json={"amount": amount}).status_code == 422
+%%page /wallet/add-funds | 2 | 10,000
+%%js
+await type('#amount', '20'); await until(() => text().includes('Enter ৳50 to ৳100,000')); return true
+%%say
+The browser check is only for comfort. Anyone can send a request without the page, so the rule in `schemas.py` is the real one.
+
+%%recipe f7-low-balance | Warn when the balance is low
+%%feature F7
+%%layers Frontend
+%%ask low balance warning; alert; not enough money; notify balance below; threshold; reminder top up
+%%what
+A yellow message in the wallet when less than ৳500 is available.
+%%file frontend/src/features/wallet/index.jsx
+%%step Set the limit
+%%find
+function Wallet({ host = false }) {
+%%before
+const LOW_BALANCE = 500
+
+%%step Show the message
+%%find
+    <Alert>{holdError}</Alert>
+%%after
+    {!host && summary.balance < LOW_BALANCE && <Alert kind="warn">Your balance is below {bdt(LOW_BALANCE)}.{' '}
+      <Link className="btn-link" to="/wallet/add-funds">Add funds</Link></Alert>}
+%%page /wallet | 2 | Available balance
+%%mock
+/wallet => {"user_id":2,"balance":120,"reserved":0,"currency":"BDT","spent_this_month":0,"host_earnings":0,"available_earnings":0,"sandbox_configured":true}
+%%js
+await until(() => text().includes('Your balance is below ৳500')); return true
+%%tip
+Better rule: warn when the money is not enough for one more hour of the running rental: `holds.some((h) => h.rate > summary.balance)`.
+
+%%recipe f7-date-filter | Filter transactions by date
+%%feature F7
+%%layers API Backend Frontend
+%%ask date range; from to date; transactions this month; filter history; between two dates; statement period
+%%what
+Two date boxes on the Transactions page. The API gets `date_from` and `date_to`, so Postman can use them too.
+%%file backend/routers/wallet.py
+%%step Import date
+%%find
+from datetime import datetime
+%%replace
+from datetime import date, datetime, timedelta
+%%step Accept the dates
+%%find
+                                    description="topup|escrow|charge|refund|earning|reversal|payout"),
+%%after
+    date_from: date | None = None,
+    date_to: date | None = None,
+%%step Use them in the query
+%%find
+        query = query.filter(Transaction.type == type_filter)
+%%after
+    if date_from:
+        query = query.filter(Transaction.created_at >= datetime.combine(date_from, datetime.min.time()))
+    if date_to:
+        query = query.filter(Transaction.created_at < datetime.combine(date_to, datetime.min.time()) + timedelta(days=1))
+%%file frontend/src/features/wallet/Activity.jsx
+%%step Send the dates
+%%find
+  const { data, error, reload } = useSnapshot(['/wallet/transactions'])
+%%replace
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const dates = new URLSearchParams()
+  if (from) dates.set('date_from', from)
+  if (to) dates.set('date_to', to)
+  const { data, error, reload } = useSnapshot(['/wallet/transactions?' + dates])
+%%step Draw the date boxes
+%%find
+    {error && <Alert>{error} <button className="btn-link" onClick={reload}>Retry</button></Alert>}
+    {data ? <div className="panel">
+%%replace
+    <div className="filterbar" style={{ marginBottom: 14 }}>
+      <label className="muted">From <input className="input" style={{ width: 'auto' }} type="date" aria-label="From date" value={from} max={to} onChange={e => setFrom(e.target.value)} /></label>
+      <label className="muted">To <input className="input" style={{ width: 'auto' }} type="date" aria-label="To date" value={to} min={from} onChange={e => setTo(e.target.value)} /></label>
+    </div>
+    {error && <Alert>{error} <button className="btn-link" onClick={reload}>Retry</button></Alert>}
+    {data ? <div className="panel">
+%%test
+def test_it(client, db, market):
+    rent(client, market, hours=1)
+    db.query(Transaction).one().created_at = datetime(2026, 5, 10, 23, 30)
+    db.commit()
+    count = lambda q: len(client.get("/wallet/transactions?" + q, headers=market[0]).json())
+    assert [count(q) for q in ("", "date_from=2026-05-10", "date_from=2026-05-11", "date_to=2026-05-10", "date_to=2026-05-09")] == [1, 1, 0, 1, 0]
+    assert client.get("/wallet/transactions?date_from=x", headers=market[0]).status_code == 422
+%%page /wallet/transactions | 2 | shurjoPay Sandbox
+%%js
+await type('[aria-label="From date"]', '2099-01-01'); await until(() => text().includes('No transactions to show')); return true
+%%say
+`date_to` is inclusive: the query uses "smaller than the next day", because a transaction has a time and not only a date. Dates are in UTC.
+
+%%recipe f7-monthly | Show money in and out per month (GROUP BY and chart)
+%%feature F7
+%%layers API Backend Frontend
+%%ask monthly report; spending per month; chart of expenses; income vs spending; group by month; statistics; total spent
+%%what
+A new endpoint adds up charges and earnings for each month. The wallet shows a small bar for each of the last 6 months.
+%%file backend/routers/wallet.py
+%%step Add the endpoint
+%%find
+@router.get("/transactions", response_model=list[TransactionOut], summary="Transaction history (ledger)")
+%%before
+@router.get("/monthly", summary="Spent and earned in each of the last 6 months")
+def monthly(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    wallet = get_or_create_wallet(db, user.id)
+    db.commit()
+    year, month = func.extract("year", Transaction.created_at), func.extract("month", Transaction.created_at)
+    rows = (db.query(year, month, Transaction.type, func.sum(Transaction.amount))
+            .filter(Transaction.wallet_id == wallet.id, Transaction.type.in_(("charge", "earning", "reversal")))
+            .group_by(year, month, Transaction.type).all())
+    months = {}
+    for y, m, kind, total in rows:
+        entry = months.setdefault(f"{int(y)}-{int(m):02}", {"spent": 0.0, "earned": 0.0})
+        entry["spent" if kind == "charge" else "earned"] += -float(total) if kind == "charge" else float(total)
+    return [{"month": name, **months[name]} for name in sorted(months)[-6:]]
+
+
+%%file frontend/src/features/wallet/index.jsx
+%%step Load the numbers
+%%find
+  const { data, error, reload } = useSnapshot(['/wallet', '/wallet/transactions', '/wallet/payments'])
+%%after
+  const { data: report } = useSnapshot(['/wallet/monthly'], 0)
+  const months = report?.[0] || []
+  const highest = Math.max(1, ...months.map(m => Math.max(m.spent, m.earned)))
+%%step Draw the bars
+%%find
+    <section className="panel wallet-panel">
+      <div className="panel-head"><h3>Recent activity</h3>
+%%replace
+    {months.length > 0 && <section className="panel wallet-panel">
+      <div className="panel-head"><h3>Per month</h3></div>
+      <div className="panel-body stack">{months.map(m => <div key={m.month}>
+        <div className="between"><b>{m.month}</b><span className="num">Spent {bdt(m.spent)} · Earned {bdt(m.earned)}</span></div>
+        <div className="meter"><span style={{ width: 100 * m.spent / highest + '%' }} /></div>
+        <div className="meter ok" style={{ marginTop: 3 }}><span style={{ width: 100 * m.earned / highest + '%' }} /></div>
+      </div>)}</div>
+    </section>}
+    <section className="panel wallet-panel">
+      <div className="panel-head"><h3>Recent activity</h3>
+%%test
+def test_it(client, db, market):
+    rid = rent(client, market, hours=5)
+    usage(db, rid, 3 * 3600 + 20, 3 * 3600)
+    client.post(f"/rentals/{rid}/complete", headers=market[0])
+    name = datetime.utcnow().strftime("%Y-%m")
+    assert client.get("/wallet/monthly", headers=market[0]).json() == [{"month": name, "spent": 300, "earned": 0}]
+    assert client.get("/wallet/monthly", headers=market[1]).json() == [{"month": name, "spent": 0, "earned": 300}]
+%%page /wallet | 2 | Per month ; Spent ৳315
+%%say
+`EXTRACT(year …)` works in MySQL and TiDB, and SQLAlchemy translates it for SQLite. The refund of unused escrow is not income, so it is not counted.
+
+%%recipe f7-send | Send credit to another user
+%%feature F7
+%%layers API Backend Frontend
+%%ask transfer money; send balance; pay another user; wallet to wallet; share credit; gift
+%%what
+A form with an email and an amount. Both wallets are locked and changed in one transaction, so money cannot disappear or be created.
+%%file backend/schemas.py
+%%step Describe the request
+%%find
+class TransactionOut(BaseModel):
+%%before
+class SendCredit(BillingAction):
+    email: str = Field(min_length=3, max_length=255)
+    amount: Decimal = Field(ge=1, le=50000, decimal_places=2)
+
+
+%%file backend/routers/wallet.py
+%%step Import it
+%%find
+from schemas import AddFunds, TransactionOut, WalletOut, Withdraw
+%%replace
+from schemas import AddFunds, SendCredit, TransactionOut, WalletOut, Withdraw
+%%step Add the endpoint
+%%find
+@router.get("/transactions", response_model=list[TransactionOut], summary="Transaction history (ledger)")
+%%before
+@router.post("/send", response_model=WalletOut, summary="Send test credit to another user")
+def send_credit(payload: SendCredit, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    begin_write(db)
+    other = db.query(User).filter(User.email == payload.email.strip().lower(), User.status == "active").first()
+    if other is None:
+        raise HTTPException(404, "No active user has this email.")
+    if other.id == user.id:
+        raise HTTPException(422, "You cannot send credit to yourself.")
+    claim_request(db, user.id, payload.request_id)
+    # Always lock in the same order. Two people sending to each other cannot block forever.
+    wallets = {uid: get_or_create_wallet(db, uid, lock=True) for uid in sorted((user.id, other.id))}
+    mine, theirs = wallets[user.id], wallets[other.id]
+    if mine.balance < payload.amount:
+        raise HTTPException(402, f"Only ৳{mine.balance:.2f} is available.")
+    mine.balance -= payload.amount
+    theirs.balance += payload.amount
+    record_txn(db, mine, type="sent", amount=-payload.amount, reference=f"Sent to {other.full_name}")
+    record_txn(db, theirs, type="received", amount=payload.amount, reference=f"Received from {user.full_name}")
+    db.commit()
+    return _wallet_out(db, mine)
+
+
+%%file frontend/src/features/wallet/Activity.jsx
+%%step Give the two new types a name and colour
+%%find
+  reversal: ['Reversal', 'err'],
+%%after
+  sent: ['Sent', 'busy'], received: ['Received', 'ok'],
+%%file frontend/src/features/wallet/index.jsx
+%%step Create the popup
+%%find
+function Wallet({ host = false }) {
+%%before
+function SendCredit({ onDone }) {
+  const [email, setEmail] = useState('')
+  const [amount, setAmount] = useState('')
+  const [requestId] = useState(() => crypto.randomUUID())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submit = async () => {
+    setBusy(true)
+    try {
+      await api('/wallet/send', { method: 'POST', body: { email, amount, request_id: requestId } })
+      onDone(bdt(amount) + ' sent to ' + email + '.')
+    } catch (e) { setBusy(false); setError(e.message) }
+  }
+  return <Confirm title="Send credit" confirmLabel="Send now" onCancel={() => !busy && onDone()} busy={busy}
+    disabled={!email.includes('@') || !/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) < 1} onConfirm={submit}>
+    <div className="field"><label htmlFor="send-email">Email of the other user</label>
+      <input className="input" id="send-email" type="email" value={email} onChange={e => setEmail(e.target.value)} /></div>
+    <div className="field"><label htmlFor="send-amount">Amount in BDT</label>
+      <input className="input" id="send-amount" type="number" min="1" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></div>
+    <Alert>{error}</Alert>
+  </Confirm>
+}
+
+%%step Remember if the popup is open
+%%find
+  const [withdraw, setWithdraw] = useState(false)
+%%after
+  const [sending, setSending] = useState(false)
+%%step Add the button
+%%find
+        <Link className="btn btn-primary btn-block" to="/wallet/add-funds">Add funds</Link>
+%%after
+        <button className="btn btn-outline btn-block" onClick={() => setSending(true)}>Send credit</button>
+%%step Show the popup
+%%find
+    {withdraw && <Withdraw available={available} onDone={msg => {
+%%before
+    {sending && <SendCredit onDone={msg => { setSending(false); if (msg) { setNotice(msg); reload() } }} />}
+%%test
+def test_it(client, db, market):
+    renter, host, _, _ = market
+    send = lambda **body: client.post("/wallet/send", headers=renter, json={"email": "host@f7.test", "amount": 250, **body})
+    assert send(request_id="one").json()["balance"] == 750
+    assert send(request_id="one").status_code == 409                 # a double click is not paid twice
+    assert send(amount=751).status_code == 402
+    assert send(email="nobody@x.test").status_code == 404
+    assert send(email="renter@f7.test").status_code == 422
+    assert send(amount=-5).status_code == 422
+    assert client.get("/wallet", headers=host).json()["balance"] == 250
+    assert {t.type: float(t.amount) for t in db.query(Transaction)} == {"sent": -250, "received": 250}
+%%page /wallet | 2 | Send credit
+%%js
+click('Send credit'); await type('#send-email', 'ayesha.k@gmail.com'); await type('#send-amount', '25'); click('Send now'); await until(() => text().includes('৳25 sent to ayesha.k@gmail.com.') && text().includes('Sent to Ayesha Karim')); return true
+%%say
+Three protections: the row lock stops two payments from using the same balance, one commit saves both sides or none, and the request id stops a double click.
+
+%%recipe f7-voucher | Redeem a voucher code for credit (new table)
+%%feature F7
+%%layers Database API Backend Frontend
+%%ask promo code; coupon; voucher; gift code; bonus credit; redeem; referral; one time code
+%%what
+Codes are written in the program. A new table remembers who used which code, so each person can use a code once.
+%%file backend/models.py
+%%step Add the table
+%%find
+class Node(Base):
+%%before
+class VoucherUse(Base):
+    """One row for each person and code. The double key makes a second use impossible."""
+    __tablename__ = "voucher_uses"
+
+    code = Column(String(30), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    used_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+%%file backend/routers/wallet.py
+%%step Import the table and the error
+%%find
+from models import Node, Rental, SandboxPayment, Transaction, User, Wallet
+%%replace
+from sqlalchemy.exc import IntegrityError
+from models import Node, Rental, SandboxPayment, Transaction, User, VoucherUse, Wallet
+%%step Add the codes and the endpoint
+%%find
+@router.get("/transactions", response_model=list[TransactionOut], summary="Transaction history (ledger)")
+%%before
+VOUCHERS = {"WELCOME100": 100, "CSE471": 471}
+
+
+@router.post("/voucher/{code}", summary="Add the credit of a voucher code, once per user")
+def use_voucher(code: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    code = code.strip().upper()
+    if code not in VOUCHERS:
+        raise HTTPException(404, "This voucher code does not exist.")
+    wallet = get_or_create_wallet(db, user.id, lock=True)
+    db.add(VoucherUse(code=code, user_id=user.id))
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "You have already used this code.")
+    wallet.balance += VOUCHERS[code]
+    record_txn(db, wallet, type="topup", amount=VOUCHERS[code], reference=f"Voucher {code}")
+    db.commit()
+    return {"added": VOUCHERS[code], "balance": float(wallet.balance)}
+
+
+%%file frontend/src/features/wallet/AddFunds.jsx
+%%step Create the small form
+%%find
+export default function AddFunds() {
+%%before
+function Voucher({ onDone }) {
+  const [code, setCode] = useState('')
+  const [message, setMessage] = useState(null)
+  const redeem = async () => {
+    try {
+      const result = await api('/wallet/voucher/' + encodeURIComponent(code.trim()), { method: 'POST' })
+      setMessage({ kind: 'ok', text: bdt(result.added) + ' added. New balance: ' + bdt(result.balance) + '.' })
+      setCode('')
+      onDone()
+    } catch (e) { setMessage({ kind: 'err', text: e.message }) }
+  }
+  return <section className="card stack" style={{ marginBottom: 18 }}>
+    <h2 className="section-title" style={{ margin: 0 }}>Voucher</h2>
+    <div className="row gap-sm">
+      <input className="input" aria-label="Voucher code" placeholder="WELCOME100" value={code} onChange={e => setCode(e.target.value)} />
+      <button type="button" className="btn btn-outline" disabled={!code.trim()} onClick={redeem}>Redeem</button>
+    </div>
+    <Alert kind={message?.kind} onClose={() => setMessage(null)}>{message?.text}</Alert>
+  </section>
+}
+
+%%step Show it above the payment form
+%%find
+    {error && <Alert>{error} <button className="btn-link" onClick={reload}>Retry</button></Alert>}
+%%after
+    <Voucher onDone={reload} />
+%%test
+def test_it(client, db, market):
+    use = lambda code, who=0: client.post("/wallet/voucher/" + code, headers=market[who])
+    assert use("welcome100").json() == {"added": 100, "balance": 1100}
+    assert use("WELCOME100").status_code == 409
+    assert use("WELCOME100", 1).status_code == 200
+    assert use("FREE").status_code == 404
+    assert client.get("/wallet", headers=market[0]).json()["balance"] == 1100
+%%page /wallet/add-funds | 2 | Redeem
+%%js
+await type('[aria-label="Voucher code"]', 'cse471'); click('Redeem'); await until(() => text().includes('৳471 added')); await type('[aria-label="Voucher code"]', 'CSE471'); click('Redeem'); await until(() => text().includes('already used')); return true
+%%say
+The rule "once per user" is in the database as a primary key of two columns. Even two requests at the same moment cannot both succeed.
+
+%%recipe f7-budget | Set a monthly spending limit (new table)
+%%feature F7
+%%layers Database API Backend Frontend
+%%ask budget; spending limit; monthly limit; cap; stop spending; parental control; maximum per month
+%%what
+A researcher can set a limit for each month. A new rental is refused when its cost would go over the limit.
+%%file backend/models.py
+%%step Add the table
+%%find
+class Node(Base):
+%%before
+class SpendingLimit(Base):
+    """No row means no limit."""
+    __tablename__ = "spending_limits"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True, autoincrement=False)
+    monthly = Column(Numeric(12, 2), nullable=False)
+
+
+%%file backend/schemas.py
+%%step Describe the request
+%%find
+class TransactionOut(BaseModel):
+%%before
+class SpendingLimitIn(BaseModel):
+    monthly: Decimal | None = Field(default=None, gt=0, le=1_000_000, decimal_places=2)
+
+
+%%step Send the limit with the wallet
+%%find
+    sandbox_configured: bool
+%%after
+    monthly_limit: float | None = None
+%%file backend/routers/wallet.py
+%%step Import the table and the schema
+%%find
+from models import Node, Rental, SandboxPayment, Transaction, User, Wallet
+%%replace
+from models import Node, Rental, SandboxPayment, SpendingLimit, Transaction, User, Wallet
+from schemas import SpendingLimitIn
+%%step Send the limit
+%%find
+    earned, available = _earnings(db, wallet)
+    return {
+%%replace
+    earned, available = _earnings(db, wallet)
+    limit = db.get(SpendingLimit, wallet.user_id)
+    return {
+        "monthly_limit": float(limit.monthly) if limit else None,
+%%step Add the endpoint
+%%find
+@router.get("/transactions", response_model=list[TransactionOut], summary="Transaction history (ledger)")
+%%before
+@router.put("/limit", response_model=WalletOut, summary="Set or remove my monthly spending limit")
+def set_limit(payload: SpendingLimitIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    row = db.get(SpendingLimit, user.id)
+    if payload.monthly is None:
+        if row:
+            db.delete(row)
+    elif row:
+        row.monthly = payload.monthly
+    else:
+        db.add(SpendingLimit(user_id=user.id, monthly=payload.monthly))
+    db.commit()
+    return _wallet_out(db, get_or_create_wallet(db, user.id))
+
+
+%%file backend/routers/rentals.py
+%%step Import the table
+%%find
+from models import Node, NodeBookingPolicy, Rental, RentalNotice, RentalQueue, User
+%%replace
+from models import Node, NodeBookingPolicy, Rental, RentalNotice, RentalQueue, SpendingLimit, User
+%%step Check the limit before the money is held
+%%find
+    if max_cost > MAX_MONEY:
+        raise HTTPException(422, "Rental cost exceeds the supported wallet limit.")
+%%after
+    limit = db.get(SpendingLimit, user.id)
+    if limit:
+        from routers.wallet import _wallet_out
+        planned = _wallet_out(db, wallet)["spent_this_month"] + float(wallet.reserved) + float(max_cost)
+        if planned > float(limit.monthly):
+            raise HTTPException(409, f"This rental would pass your monthly limit of ৳{limit.monthly:.2f}.")
+%%file frontend/src/features/wallet/index.jsx
+%%step Create the form
+%%find
+function Wallet({ host = false }) {
+%%before
+function LimitForm({ value, onSaved }) {
+  const [limit, setLimit] = useState(value == null ? '' : String(value))
+  const [error, setError] = useState('')
+  const save = async e => {
+    e.preventDefault()
+    try {
+      await api('/wallet/limit', { method: 'PUT', body: { monthly: limit || null } })
+      setError('')
+      onSaved(limit ? 'Monthly limit is now ' + bdt(limit) + '.' : 'Monthly limit removed.')
+    } catch (err) { setError(err.message) }
+  }
+  return <form onSubmit={save} className="stack" style={{ gap: 8 }}>
+    <label htmlFor="monthly-limit">Monthly spending limit (BDT)</label>
+    <div className="row gap-sm">
+      <input className="input" id="monthly-limit" type="number" min="1" step="0.01" placeholder="No limit" value={limit} onChange={e => setLimit(e.target.value)} />
+      <button className="btn btn-outline">Save limit</button>
+    </div>
+    <Alert>{error}</Alert>
+  </form>
+}
+
+%%step Show it under the quick actions
+%%find
+        <div className="empty-note">{holds.length
+%%before
+        <LimitForm value={summary.monthly_limit} onSaved={msg => { setNotice(msg); reload() }} />
+%%test
+def test_it(client, market):
+    renter, _, node, _ = market
+    assert client.put("/wallet/limit", headers=renter, json={"monthly": 250}).json()["monthly_limit"] == 250
+    book = lambda hours: client.post("/rentals", headers=renter, json={"node_id": node, "hours": hours, "start_mode": "scheduled"})
+    assert "monthly limit" in book(3).json()["detail"]
+    assert book(2).status_code == 201
+    assert client.put("/wallet/limit", headers=renter, json={"monthly": None}).json()["monthly_limit"] is None
+    assert client.put("/wallet/limit", headers=renter, json={"monthly": -1}).status_code == 422
+%%page /wallet | 2 | Monthly spending limit
+%%js
+await type('#monthly-limit', '700'); click('Save limit'); await until(() => text().includes('Monthly limit is now ৳700')); return true
+%%tip
+Extending a rental does not check the limit yet. Copy the same `if limit:` block into `extend_rental`, with `extra` in place of `max_cost`.
+%%say
+The check counts money that is already spent and money that is held in escrow. Otherwise three rentals at the same time could pass the limit together.
+
+%%recipe f7-min-withdraw | Set a minimum for withdrawals
+%%feature F7
+%%layers API Frontend
+%%ask minimum withdrawal; withdraw limit; payout at least 100; validation withdraw; cash out rule
+%%what
+A host must withdraw at least ৳100.
+%%file backend/schemas.py
+%%step Change the rule on the server
+%%find
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+%%replace
+    amount: Decimal = Field(ge=100, max_digits=12, decimal_places=2)
+%%file frontend/src/features/wallet/index.jsx
+%%step Change the check in the page
+%%find
+Number(amount) <= 0 || Number(amount) > available}
+%%replace
+Number(amount) < 100 || Number(amount) > available}
+%%step Tell the user
+%%find
+    <p>This reduces your sandbox balance. No real money will be sent.</p>
+%%replace
+    <p>This reduces your sandbox balance. No real money will be sent. The minimum is {bdt(100)}.</p>
+%%step Change the input limit
+%%find
+value={amount} min="0.01" step="0.01" max={available}
+%%replace
+value={amount} min="100" step="0.01" max={available}
+%%skiptests test_f7_billing.py::test_withdrawal_only_spends_unpaid_host_earnings
+%%test
+def test_it(client, market):
+    assert client.post("/wallet/withdraw", headers=market[1], json={"amount": 99}).status_code == 422
+    assert client.post("/wallet/withdraw", headers=market[1], json={"amount": 100}).status_code == 402
+%%page /host/wallet | 3 | Withdraw earnings
+%%js
+click('Withdraw earnings'); await until(() => text().includes('The minimum is ৳100')); await type('#withdraw', '50'); const b = [...document.querySelectorAll('.modal button')].find((x) => x.textContent === 'Confirm test withdrawal'); if (!b.disabled) return false; await type('#withdraw', '120'); await until(() => !b.disabled); return true
+
+%%recipe f7-fee | Take a platform fee from the host's earnings
+%%feature F7
+%%layers Backend Frontend
+%%ask platform fee; commission; 5 percent; service charge; tax; vat; deduct from host; percentage
+%%what
+The researcher pays the same. The host gets the amount, and 5% goes away as a separate line in the history.
+%%file backend/billing.py
+%%step Set the percentage
+%%find
+MAX_MONEY = Decimal("9999999999.99")
+%%after
+PLATFORM_FEE = Decimal("0.05")      # 5% of what the host earns
+%%step Take the fee when a rental is settled
+%%find
+        record_txn(db, host, type="earning", amount=charge, rental_id=rental.id,
+                   reference=f"Rental #{rental.id} · {node.gpu_model} · {minutes} min")
+%%after
+        fee = (charge * PLATFORM_FEE).quantize(CENT)
+        if fee:
+            host.balance -= fee
+            record_txn(db, host, type="fee", amount=-fee, rental_id=rental.id,
+                       reference=f"Rental #{rental.id} · platform fee {PLATFORM_FEE:.0%}")
+%%file backend/routers/wallet.py
+%%step Count the fee in the earnings
+%%find
+        Transaction.type.in_(("earning", "reversal", "payout")),
+%%replace
+        Transaction.type.in_(("earning", "reversal", "payout", "fee")),
+%%step Subtract it
+%%find
+    earned = totals.get("earning", 0) + totals.get("reversal", 0)
+%%replace
+    earned = totals.get("earning", 0) + totals.get("reversal", 0) + totals.get("fee", 0)
+%%file frontend/src/features/wallet/Activity.jsx
+%%step Give the new type a name and colour
+%%find
+  reversal: ['Reversal', 'err'],
+%%after
+  fee: ['Platform fee', 'busy'],
+%%skiptests test_f7_billing.py
+%%test
+def test_it(client, db, market):
+    rid = rent(client, market, hours=5)
+    usage(db, rid, 3 * 3600 + 20, 3 * 3600)
+    bill = client.post(f"/rentals/{rid}/complete", headers=market[0]).json()
+    assert bill["actual_cost"] == 300
+    assert client.get("/wallet", headers=market[0]).json()["balance"] == 700
+    host = client.get("/wallet", headers=market[1]).json()
+    assert host["balance"] == host["host_earnings"] == host["available_earnings"] == 285
+    rows = client.get("/wallet/transactions", headers=market[1]).json()
+    assert [(t["type"], t["amount"]) for t in rows] == [("fee", -15), ("earning", 300)]
+%%page /host/wallet | 3 | Earnings
+%%tip
+VAT for the researcher is different: it must be part of the escrow. Add it to `max_cost` in `rent_gpu`, or the money may not be there at the end.
+An admin refund takes back the full earning from the host, so the host loses the fee too. Say this if someone asks, or add the fee to `refund_charge`.
+%%say
+`Decimal` and one rounding step keep the money exact. The fee is its own ledger row, so charge and earning still match each other.
+
+%%recipe f7-min-charge | Charge at least 10 minutes
+%%feature F7
+%%layers Backend
+%%ask minimum charge; billing rule; charge per started minute; round up; minimum 10 minutes; change cost calculation
+%%what
+A very short rental is billed as 10 minutes. All billing uses one function, so there is only one place to change.
+%%file backend/billing.py
+%%step Change the calculation
+%%find
+        minutes = max(0, min(rental.hours * 60, int((through - rental.started_at).total_seconds() // 60)))
+%%replace
+        minutes = max(0, min(rental.hours * 60, int((through - rental.started_at).total_seconds() // 60)))
+        if minutes:
+            minutes = max(10, minutes)          # at least 10 minutes once the rental really ran
+%%test
+def test_it(client, db, market):
+    for seconds, minutes in ((65, 10), (30, 0), (720, 12)):
+        rid = rent(client, market, hours=1)
+        usage(db, rid, seconds + 5, seconds)
+        bill = client.post(f"/rentals/{rid}/complete", headers=market[0]).json()
+        assert bill["used_minutes"] == minutes and bill["actual_cost"] == round(100 * minutes / 60, 2)
+%%skiptests test_f7_billing.py::test_early_exit_only_full_confirmed_minutes_and_no_client_override
+%%tip
+Round up started minutes: use `-(-seconds // 60)` with `seconds = int((through - rental.started_at).total_seconds())`.
+The SRS says "only for actual billable time" (7.4). Mention that this rule changes that requirement.
+%%say
+`compute_cost` is used for the live estimate and for the final bill, so both always show the same amount.
+
+%%recipe f7-receipt | Show and print a receipt for a rental
+%%feature F7
+%%layers Frontend
+%%ask receipt; invoice; bill; print; pdf; payment details; statement for one rental; download invoice
+%%what
+A new page shows one finished rental as a receipt. The print button of the browser can also save it as PDF.
+%%file frontend/src/features/rentals/Receipt.jsx
+%%step Create this new file
+%%new
+import { Link, useParams } from 'react-router-dom'
+import { bdt, dateTime } from '../../core/format'
+import { Alert, Loading, StatusBadge } from '../../core/ui'
+import { useFetch } from '../../core/useFetch'
+
+const Line = ({ label, children }) => <div className="between"><span className="muted">{label}</span><b className="num">{children}</b></div>
+
+export default function Receipt() {
+  const { rentalId } = useParams()
+  const { data: r, error } = useFetch('/rentals/' + rentalId)
+  if (error) return <Alert>{error}</Alert>
+  if (!r) return <Loading />
+  const open = ['active', 'requested'].includes(r.status)
+  return <>
+    <div className="breadcrumb"><Link to="/rentals"><b>Rentals</b></Link> / Receipt</div>
+    <div className="card stack" style={{ maxWidth: 520 }}>
+      <div className="between"><h1 style={{ fontSize: 22 }}>Receipt · Rental #{r.id}</h1><StatusBadge status={r.status} /></div>
+      {open && <Alert kind="warn">This rental is not finished. The final amount can change.</Alert>}
+      <Line label="GPU">{r.node_gpu_model}</Line>
+      <Line label="Host">{r.host_name}</Line>
+      <Line label="Started">{dateTime(r.started_at)}</Line>
+      <Line label="Booked">{r.hours} h × {bdt(r.locked_rate)}</Line>
+      <Line label="Held in escrow">{bdt(r.max_cost)}</Line>
+      <Line label="Used">{r.used_minutes} min</Line>
+      <div className="divider" />
+      <Line label="Charged">{bdt(r.actual_cost)}</Line>
+      <Line label="Returned to the wallet">{open ? '—' : bdt(r.max_cost - r.actual_cost)}</Line>
+      <p className="help">Test payment. No real money was transferred.</p>
+      <button className="btn btn-primary" onClick={() => window.print()}>Print or save as PDF</button>
+    </div>
+  </>
+}
+%%file frontend/src/features/rentals/index.jsx
+%%step Import the page
+%%find
+import HostRentals from './HostRentals'
+%%after
+import Receipt from './Receipt'
+%%step Give it an address
+%%find
+  { path: '/rentals', element: <MyRentals />, capability: 'researcher', nav: { label: 'Rentals', order: 20 } },
+%%after
+  { path: '/rentals/:rentalId/receipt', element: <Receipt />, capability: 'researcher' },
+%%step Add the link to finished rentals
+%%find
+            <td className="right-align row-actions">
+%%after
+              {!open && <Link className="btn btn-ghost btn-sm" to={'/rentals/' + r.id + '/receipt'}>Receipt</Link>}
+%%page /rentals/3/receipt | 2 | Receipt · Rental #3 ; 180 min ; ৳120 ; ৳80
+%%check
+Open Rentals and press Receipt beside a completed rental.
+%%say
+The page needs no new endpoint. `GET /rentals/{id}` already checks that only the renter, the host or an admin can read a rental.

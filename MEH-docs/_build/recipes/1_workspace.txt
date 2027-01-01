@@ -1,0 +1,437 @@
+%%recipe f3-limit | Change how many blocked attempts stop a job
+%%feature F3
+%%layers Backend API
+%%ask maximum violations; stop after 5 attempts; change limit from 3; strict mode; stop at first violation; max violations
+%%what
+A job is stopped after 3 blocked attempts (SRS 3.5). The number is in two places, because the server and the worker on the host's PC both enforce it. Change both to the same value.
+%%file backend/routers/workspace.py
+%%step Change the limit on the server
+%%find
+MAX_VIOLATIONS = 3
+%%replace
+MAX_VIOLATIONS = 5
+%%file agent/sandbox.py
+%%step Change the limit in the worker
+%%find
+MAX_VIOLATIONS = 3          # same limit the platform uses (backend/routers/workspace.py)
+%%replace
+MAX_VIOLATIONS = 5          # same limit the platform uses (backend/routers/workspace.py)
+%%skiptests test_f3_workspace.py::test_repeated_violations_stop_the_job test_f3_workspace.py::test_violations_visible_only_to_node_host_and_job_owner
+%%test
+def test_it(client, running_job):
+    body = {**BLOCKED, "job_id": running_job["job_id"]}
+    answers = [client.post("/agent/violations", json=body, headers=running_job["key"]).json() for _ in range(5)]
+    assert [a["stop_job"] for a in answers] == [False] * 4 + [True]
+    assert answers[0]["max_violations"] == 5
+%%agenttest
+def test_it(host):
+    with JobWorkspace(host["base"], 1) as ws:
+        code = "for i in range(6):\n    try:\n        open(r'%s')\n    except PermissionError:\n        print('blocked', i)\n" % host["secret"]
+        result = job_script(ws, code)
+    assert result.stopped and len(result.blocked) == 5
+%%page /workspace-security | 3 | after 5 blocked attempts
+%%tip
+Stop at the first attempt: use `1` in both files. The page reads the number from the API, so the text changes by itself.
+%%say
+The worker stops the process at once, without asking the server. The server counts again in the database, so a changed worker cannot hide repeated attempts that were reported.
+
+%%recipe f3-search | Search and filter the blocked accesses
+%%feature F3
+%%layers Frontend
+%%ask search blocked attempts; filter by operation; filter violations; only stopped jobs; search path; find violation
+%%what
+A search box and a dropdown above the table of blocked accesses. The data is already in the page, so only the frontend changes.
+%%file frontend/src/features/workspace/WorkspaceSecurity.jsx
+%%step Remember the choices and filter the list
+%%find
+  const dayAgo = Date.now() - 86400000
+%%before
+  const [query, setQuery] = useState('')
+  const [kind, setKind] = useState('')
+  const shown = items.filter((v) => (!kind || v.operation === kind)
+    && `${v.attempted_path} ${v.reason} ${v.job_name || ''} ${v.node_gpu_model}`.toLowerCase().includes(query.trim().toLowerCase()))
+%%step Draw the controls
+%%find
+          <div className="panel-head"><h3>Blocked accesses</h3></div>
+%%replace
+          <div className="panel-head"><h3>Blocked accesses</h3>
+            <div className="actions filterbar">
+              <label className="search"><input type="search" placeholder="Path, reason or job…" aria-label="Search blocked accesses"
+                value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+              <select className="select" style={{ width: 'auto' }} aria-label="Operation" value={kind} onChange={(e) => setKind(e.target.value)}>
+                <option value="">All operations</option>
+                {[...new Set(items.map((v) => v.operation))].sort().map((name) => <option key={name}>{name}</option>)}
+              </select>
+            </div>
+          </div>
+%%step Show the filtered list
+%%find
+                  {items.map((v) => (
+%%replace
+                  {shown.map((v) => (
+%%step Say it when nothing matches
+%%find
+          {items.length > 0 && (
+%%before
+          {items.length > 0 && shown.length === 0 && <Empty title="No matching attempts">Change the search or the operation.</Empty>}
+%%page /workspace-security | 3 | Blocked accesses ; notes.txt
+%%js
+await pick('[aria-label="Operation"]', 'spawn'); await until(() => document.querySelectorAll('tbody tr').length === 1 && text().includes('cmd.exe')); await type('[aria-label="Search blocked accesses"]', 'zzz'); await until(() => text().includes('No matching attempts')); return true
+%%tip
+Only attempts that stopped a job: add `&& (!onlyStopped || v.job_stopped)` and a `Switch`.
+
+%%recipe f3-severity | Show a severity (High, Medium) for each attempt
+%%feature F3
+%%layers API Backend Frontend
+%%ask severity level; risk level; high medium low; classify violation; colour by danger; priority of violation
+%%what
+The server gives each attempt a level. Starting a program or changing a file is High, reading is Medium.
+%%file backend/routers/workspace.py
+%%step Add the rule
+%%find
+def _violation_out(v: WorkspaceViolation, node: Node, job: Job | None, user: User) -> dict:
+%%before
+SERIOUS = ("spawn", "exec", "system", "remove", "rename", "rmdir", "write", "link")
+
+
+def severity(operation: str) -> str:
+    return "high" if any(word in operation.lower() for word in SERIOUS) else "medium"
+
+
+%%step Send it to the page
+%%find
+        "operation": v.operation, "attempted_path": v.attempted_path, "reason": v.reason,
+%%after
+        "severity": severity(v.operation),
+%%file frontend/src/features/workspace/WorkspaceSecurity.jsx
+%%step Show the level beside the operation
+%%find
+<span className="badge">{v.operation}</span>
+%%replace
+<span className="badge">{v.operation}</span> <span className={`badge ${v.severity === 'high' ? 'err' : 'busy'}`}>{v.severity === 'high' ? 'High' : 'Medium'}</span>
+%%test
+def test_it(client, running_job, login):
+    for name in ("open", "spawn"):
+        client.post("/agent/violations", json={**BLOCKED, "operation": name}, headers=running_job["key"])
+    items = client.get("/workspace/violations", headers=login(running_job["host"])).json()["items"]
+    assert {v["operation"]: v["severity"] for v in items} == {"open": "medium", "spawn": "high"}
+%%page /workspace-security | 3 | High ; Medium
+%%say
+The level is calculated from the operation, so it needs no new column and old attempts get a level too.
+
+%%recipe f3-summary | Count the attempts by reason (GROUP BY) and draw bars
+%%feature F3
+%%layers API Backend Frontend
+%%ask violations statistics; count by reason; most common violation; group by; chart of blocked attempts; summary
+%%what
+A new endpoint counts the blocked attempts per reason in the database. The page draws one bar for each reason.
+%%file backend/routers/workspace.py
+%%step Import func for COUNT
+%%find
+from sqlalchemy import or_
+%%replace
+from sqlalchemy import func, or_
+%%step Add the endpoint
+%%find
+@router.get("/workspace/violations", summary="Blocked accesses on my nodes or by my jobs")
+%%before
+@router.get("/workspace/violations/summary", summary="Blocked accesses counted by reason")
+def violation_summary(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = (db.query(WorkspaceViolation.reason, func.count(WorkspaceViolation.id))
+            .join(Node, Node.id == WorkspaceViolation.node_id)
+            .outerjoin(Job, Job.id == WorkspaceViolation.job_id)
+            .filter(or_(Node.host_id == user.id, Job.user_id == user.id))
+            .group_by(WorkspaceViolation.reason).order_by(func.count(WorkspaceViolation.id).desc()).all())
+    return [{"reason": reason, "count": count} for reason, count in rows]
+
+
+%%file frontend/src/features/workspace/WorkspaceSecurity.jsx
+%%step Load the numbers
+%%find
+  const items = data?.items || []
+%%after
+  const { data: reasons } = useFetch('/workspace/violations/summary')
+%%step Draw the bars
+%%find
+      <div className="grid cols-3">
+%%before
+      {reasons?.length > 0 && (
+        <div className="card stack" style={{ marginBottom: 18 }}>
+          <div className="section-title" style={{ margin: 0 }}>Attempts by reason</div>
+          {reasons.map((r) => (
+            <div key={r.reason}>
+              <div className="between"><span>{r.reason}</span><b className="num">{r.count}</b></div>
+              <div className="meter err"><span style={{ width: `${(100 * r.count) / reasons[0].count}%` }} /></div>
+            </div>
+          ))}
+        </div>
+      )}
+%%test
+def test_it(client, running_job, login):
+    for reason in ("a", "a", "b"):
+        client.post("/agent/violations", json={**BLOCKED, "reason": reason}, headers=running_job["key"])
+    url = "/workspace/violations/summary"
+    assert client.get(url, headers=login(running_job["host"])).json() == [{"reason": "a", "count": 2}, {"reason": "b", "count": 1}]
+    assert client.get(url, headers=login(running_job["other_host"])).json() == []
+%%page /workspace-security | 3 | Attempts by reason ; starting other programs
+%%tip
+Count by operation or by node: replace `WorkspaceViolation.reason` with `WorkspaceViolation.operation` or `Node.gpu_model` in all three places.
+%%say
+The database counts, so the server does not load every row. The filter shows only my nodes or my jobs.
+
+%%recipe f3-days | Show only the last 24 hours or 7 days
+%%feature F3
+%%layers API Backend Frontend
+%%ask date filter violations; last 24 hours; last 7 days; time range; since; recent attempts only
+%%what
+A new query value `days` for the API and a dropdown on the page.
+%%file backend/routers/workspace.py
+%%step Import timedelta
+%%find
+from datetime import datetime
+%%replace
+from datetime import datetime, timedelta
+%%step Accept the new value
+%%find
+    job_id: int | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+%%after
+    days: int | None = Query(default=None, ge=1, le=365, description="Only the last N days"),
+%%step Use it in the query
+%%find
+    if job_id is not None:
+        query = query.filter(WorkspaceViolation.job_id == job_id)
+%%after
+    if days is not None:
+        query = query.filter(WorkspaceViolation.created_at >= datetime.utcnow() - timedelta(days=days))
+%%file frontend/src/features/workspace/WorkspaceSecurity.jsx
+%%step Send the value
+%%find
+  const { data, error, loading } = useFetch(`/workspace/violations${nodeId ? `?node_id=${nodeId}` : ''}`)
+%%replace
+  const [days, setDays] = useState('')
+  const params = new URLSearchParams()
+  if (nodeId) params.set('node_id', nodeId)
+  if (days) params.set('days', days)
+  const { data, error, loading } = useFetch(`/workspace/violations?${params}`)
+%%step Draw the dropdown
+%%find
+          <p>Every job runs locked inside its own folder. These are the file accesses the sandbox blocked.</p></div>
+%%after
+        <select className="select" style={{ width: 'auto' }} aria-label="Period" value={days} onChange={(e) => setDays(e.target.value)}>
+          <option value="">All time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option>
+        </select>
+%%test
+def test_it(client, db, running_job, login):
+    for _ in range(2):
+        client.post("/agent/violations", json=BLOCKED, headers=running_job["key"])
+    db.query(WorkspaceViolation).first().created_at = datetime.utcnow() - timedelta(days=3)
+    db.commit()
+    host = login(running_job["host"])
+    count = lambda q: len(client.get("/workspace/violations" + q, headers=host).json()["items"])
+    assert (count(""), count("?days=1"), count("?days=7")) == (2, 1, 2)
+    assert client.get("/workspace/violations?days=0", headers=host).status_code == 422
+%%page /workspace-security | 3 | All time ; other-job
+%%js
+await pick('[aria-label="Period"]', '1'); await until(() => !text().includes('other-job/model.pt') && text().includes('cmd.exe')); return true
+
+%%recipe f3-review | Let the host mark an attempt as reviewed (new table)
+%%feature F3
+%%layers Database API Backend Frontend
+%%ask mark as reviewed; resolve violation; acknowledge; handled; dismiss attempt; new table; approve
+%%what
+A new table remembers which attempts the host has checked. Only the host of that node may do it.
+%%file backend/models.py
+%%step Add the table
+%%find
+class NodeTelemetry(Base):
+%%before
+class ViolationReview(Base):
+    """The host has looked at this blocked attempt."""
+    __tablename__ = "violation_reviews"
+
+    violation_id = Column(Integer, ForeignKey("workspace_violations.id"), primary_key=True, autoincrement=False)
+    reviewed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+%%file backend/routers/workspace.py
+%%step Import the table
+%%find
+from models import Job, JobRun, Node, Rental, User, WorkspaceViolation
+%%replace
+from models import Job, JobRun, Node, Rental, User, ViolationReview, WorkspaceViolation
+%%step Send the state with each attempt
+%%find
+    return {"max_violations": MAX_VIOLATIONS,
+            "items": [_violation_out(v, n, j, user) for v, n, j in rows]}
+%%replace
+    done = {i for (i,) in db.query(ViolationReview.violation_id).filter(
+        ViolationReview.violation_id.in_([v.id for v, _, _ in rows]))} if rows else set()
+    return {"max_violations": MAX_VIOLATIONS,
+            "items": [{**_violation_out(v, n, j, user), "reviewed": v.id in done} for v, n, j in rows]}
+
+
+@router.post("/workspace/violations/{violation_id}/review", summary="Mark a blocked access on my node as reviewed")
+def review_violation(violation_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    row = db.get(WorkspaceViolation, violation_id)
+    node = db.get(Node, row.node_id) if row else None
+    if node is None or node.host_id != user.id:
+        raise HTTPException(404, "Blocked access not found.")
+    if not db.get(ViolationReview, violation_id):
+        db.add(ViolationReview(violation_id=violation_id))
+        db.commit()
+    return {"id": violation_id, "reviewed": True}
+%%file frontend/src/features/workspace/WorkspaceSecurity.jsx
+%%step Import api
+%%find
+import { useAuth } from '../../core/auth'
+%%before
+import { api } from '../../core/api'
+%%step Add the click function
+%%find
+  const { data, error, loading } = useFetch(`/workspace/violations${nodeId ? `?node_id=${nodeId}` : ''}`)
+%%replace
+  const { data, error, loading, reload } = useFetch(`/workspace/violations${nodeId ? `?node_id=${nodeId}` : ''}`)
+  const [problem, setProblem] = useState('')
+  const review = async (id) => {
+    try {
+      await api(`/workspace/violations/${id}/review`, { method: 'POST' })
+      reload()
+    } catch (e) { setProblem(e.message) }
+  }
+%%step Show the button or the label
+%%find
+                        {v.job_stopped && <div><span className="badge busy" style={{ marginTop: 6 }}>job stopped</span></div>}
+%%after
+                        {v.reviewed ? <div><span className="badge ok" style={{ marginTop: 6 }}>Reviewed</span></div>
+                          : v.as_host && <div><button className="btn btn-outline btn-sm" style={{ marginTop: 6 }} onClick={() => review(v.id)}>Mark reviewed</button></div>}
+%%step Show an error
+%%find
+          <Alert>{error}</Alert>
+%%replace
+          <Alert>{error || problem}</Alert>
+%%test
+def test_it(client, running_job, login):
+    vid = client.post("/agent/violations", json=BLOCKED, headers=running_job["key"]).json()["id"]
+    url = f"/workspace/violations/{vid}/review"
+    assert client.post(url, headers=login(running_job["other_host"])).status_code == 404
+    host = login(running_job["host"])
+    assert client.post(url, headers=host).status_code == client.post(url, headers=host).status_code == 200
+    assert client.get("/workspace/violations", headers=host).json()["items"][0]["reviewed"] is True
+%%page /workspace-security | 3 | Mark reviewed
+%%js
+click('Mark reviewed'); await until(() => [...document.querySelectorAll('tbody .badge.ok')].some((b) => b.textContent === 'Reviewed')); return true
+%%say
+It is a separate table with the attempt's id as the key. The security record itself never changes, and nobody has to alter the old table.
+
+%%recipe f3-block-renter | Refuse renters whose jobs were stopped too often
+%%feature F3
+%%layers API Backend
+%%ask ban user; block renter; refuse rental after violations; blacklist; suspend after repeated violations; rule
+%%what
+A rule for new rentals: who had 2 or more jobs stopped by the workspace protection in the last 7 days cannot rent. The number is easy to change.
+%%file backend/routers/rentals.py
+%%step Import the tables and func
+%%find
+from models import Node, NodeBookingPolicy, Rental, RentalNotice, RentalQueue, User
+%%replace
+from sqlalchemy import func
+from models import Job, Node, NodeBookingPolicy, Rental, RentalNotice, RentalQueue, User, WorkspaceViolation
+%%step Add the rule
+%%find
+@router.post("", response_model=RentalOut, status_code=201, summary="Rent a GPU (reserve escrow)")
+%%before
+MAX_STOPPED_JOBS = 2
+
+
+def refuse_repeat_offender(db, user):
+    stopped = (db.query(func.count(func.distinct(WorkspaceViolation.job_id))).join(Job, Job.id == WorkspaceViolation.job_id)
+               .filter(Job.user_id == user.id, WorkspaceViolation.job_stopped.is_(True),
+                       WorkspaceViolation.created_at >= datetime.utcnow() - timedelta(days=7)).scalar())
+    if stopped >= MAX_STOPPED_JOBS:
+        raise HTTPException(403, f"{stopped} of your jobs were stopped for leaving their workspace. You can rent again later.")
+
+
+%%step Call it before the rental is made
+%%find
+    require_available(db, node, datetime.utcnow())
+    if payload.expected_rate is not None and payload.expected_rate != node.hourly_rate:
+%%replace
+    refuse_repeat_offender(db, user)
+    require_available(db, node, datetime.utcnow())
+    if payload.expected_rate is not None and payload.expected_rate != node.hourly_rate:
+%%test
+def test_it(client, db, running_job, login):
+    renter = running_job["renter"]
+    node = db.query(Node).first().id
+    def rent():
+        return client.post("/rentals", json={"node_id": node, "hours": 1}, headers=login(renter)).status_code
+    for name in ("a", "b"):
+        assert rent() == 409                     # allowed by the new rule, refused because the node is busy
+        job = Job(user_id=renter, name=name, entry_command="x", status="stopped")
+        db.add(job)
+        db.flush()
+        db.add(WorkspaceViolation(node_id=node, job_id=job.id, operation="open", attempted_path="x", reason="x", job_stopped=True))
+        db.commit()
+    assert rent() == 403
+%%check
+Practice data has one stopped job, so set `MAX_STOPPED_JOBS = 1`, and try to rent a GPU as Shahriar. The red message appears in the summary box.
+%%say
+The rule is on the server. Hiding a button in the page would not stop a request from Postman.
+
+%%recipe f3-size-limit | Stop a job that fills the disk (workspace size limit)
+%%feature F3
+%%layers Backend
+%%ask maximum folder size; disk quota; storage limit; job writes too much; workspace size; limit disk usage; worker agent change
+%%what
+The worker checks the size of the job's folder every 2 seconds while the script runs. Above the limit it stops the job. This code runs on the host's PC, not on the server.
+%%file agent/sandbox.py
+%%step Add the limit and a function that measures the folder
+%%find
+GUARD = Path(__file__).with_name("guard_boot.py")
+%%after
+MAX_WORKSPACE_GB = 50       # a job that writes more is stopped
+
+
+def folder_size(root) -> int:
+    """Bytes in a folder. Links are not followed."""
+    total = 0
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not _is_link(os.path.join(base, d))]
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(base, name)).st_size
+            except OSError:
+                pass                                # deleted while we were counting
+    return total
+%%step Remember when the folder was measured
+%%find
+        seen, reached = 0, None
+%%after
+        measured = time.monotonic()
+%%step Measure while the job runs
+%%find
+            nonlocal seen, reached
+            check()
+%%replace
+            nonlocal seen, reached, measured
+            check()
+            if time.monotonic() - measured > 2:
+                measured = time.monotonic()
+                if folder_size(self.root) > MAX_WORKSPACE_GB * 2**30:
+                    self.violations.append({"operation": "write", "attempted_path": str(self.root),
+                                            "reason": f"workspace is larger than {MAX_WORKSPACE_GB} GB"})
+                    raise _LimitReached
+%%agenttest
+def test_it(host, monkeypatch):
+    import sandbox
+    monkeypatch.setattr(sandbox, "MAX_WORKSPACE_GB", 0.001)
+    with JobWorkspace(host["base"], 1) as ws:
+        ws.write_file("train.py", "import time\nopen('big.bin', 'wb').write(b'0' * 3_000_000)\nprint('written', flush=True)\ntime.sleep(20)\n")
+        result = ws.run_python("train.py", timeout=30)
+        assert result.stopped and "larger than" in ws.violations[-1]["reason"]
+    assert not ws.root.exists()
+%%check
+Only the worker runs this code. To see it without a GPU, set `MAX_WORKSPACE_GB = 0.001` for a moment and run a script that writes a large file with `JobWorkspace`, as the tests in `agent/test_sandbox.py` do.
+%%say
+Python cannot give one folder a fixed disk quota. Measuring every 2 seconds is simple, and the job is stopped through the same path as other violations. The folder is deleted afterwards.

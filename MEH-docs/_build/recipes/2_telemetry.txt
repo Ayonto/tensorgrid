@@ -1,0 +1,495 @@
+%%recipe f5-vram-chart | Add another chart (VRAM) to Telemetry
+%%feature F5
+%%layers Frontend
+%%ask vram chart; new graph; memory usage over time; line chart; show more telemetry; plot
+%%what
+The page draws four charts. The report already contains the VRAM values, so a fifth chart needs two small edits.
+%%file frontend/src/features/telemetry/Telemetry.jsx
+%%step Calculate the percentage
+%%find
+  const ramPct = history.map((p) => ({ t: p.t, v: (100 * p.ram_used_gb) / p.ram_total_gb }))
+%%after
+  const vramPct = history.map((p) => ({ t: p.t, v: (100 * p.vram_used_gb) / p.vram_total_gb }))
+%%step Draw the chart
+%%find
+                <LineChart title="System RAM" unit="%" yMax={100} points={ramPct} {...chart} />
+%%after
+                <LineChart title="VRAM" unit="%" yMax={100} points={vramPct} {...chart} />
+%%page /host/telemetry?node=3 | 3 | VRAM
+%%js
+await until(() => [...document.querySelectorAll('.chart')].some((c) => c.textContent.includes('VRAM') && c.querySelector('path'))); return true
+%%tip
+In GB and not percent: `points={series('vram_used_gb')}`, `unit=" GB"`, `yMax={node.vram_gb}`, `digits={1}`.
+%%say
+`LineChart` is our own SVG component. It gets points with a time and a value, and breaks the line where the worker stopped reporting.
+
+%%recipe f5-range | Add a time range and keep the history longer
+%%feature F5
+%%layers API Backend Frontend
+%%ask 3 hours; 7 days history; keep telemetry longer; change range; retention; last week
+%%what
+Adds the buttons "3 h" and "3 days". Reports are deleted after 24 hours, so the server must keep them longer too.
+%%file backend/node_health.py
+%%step Keep three days of reports
+%%find
+KEEP_HOURS = 24
+%%replace
+KEEP_HOURS = 72
+%%file backend/routers/telemetry.py
+%%step Allow the longer period
+%%find
+                   minutes: int = Query(default=30, ge=5, le=1440)):
+%%replace
+                   minutes: int = Query(default=30, ge=5, le=4320)):
+%%file frontend/src/features/telemetry/Telemetry.jsx
+%%step Add the buttons
+%%find
+const RANGES = [[15, '15 min'], [60, '1 h'], [360, '6 h'], [1440, '24 h']]
+%%replace
+const RANGES = [[15, '15 min'], [60, '1 h'], [180, '3 h'], [360, '6 h'], [1440, '24 h'], [4320, '3 days']]
+%%skiptests test_f5_telemetry.py::test_old_reports_are_pruned
+%%test
+def test_it(client, db, setup):
+    beat(client, setup)
+    db.query(NodeTelemetry).one().reported_at = datetime.utcnow() - timedelta(hours=50)
+    db.commit()
+    beat(client, setup)
+    url = f"/telemetry/nodes/{setup['node']}?minutes="
+    assert len(client.get(url + "4320", headers=setup["host"]).json()["history"]) == 2
+    assert len(client.get(url + "60", headers=setup["host"]).json()["history"]) == 1
+    assert client.get(url + "9999", headers=setup["host"]).status_code == 422
+%%page /host/telemetry?node=3 | 3 | 3 days
+%%js
+click('3 days'); await until(() => [...document.querySelectorAll('.chip.on')].some((b) => b.textContent === '3 days')); return true
+%%say
+One report every 10 seconds is 8,640 rows per node and day. That is why old rows are deleted, and why one answer never has more than 240 points.
+
+%%recipe f5-stats | Show average and highest values for the period
+%%feature F5
+%%layers API Backend Frontend
+%%ask average temperature; maximum gpu usage; peak; statistics; min max avg; aggregate; kpi
+%%what
+The database calculates the average and the maximum with AVG and MAX. Four number cards show them.
+%%file backend/routers/telemetry.py
+%%step Import func
+%%find
+from sqlalchemy.exc import IntegrityError
+%%before
+from sqlalchemy import func
+%%step Calculate the numbers
+%%find
+    step = max(1, -(-len(rows) // MAX_POINTS))
+%%before
+    avg_gpu, max_gpu, avg_temp, max_temp, reports = db.query(
+        func.avg(NodeTelemetry.gpu_util_pct), func.max(NodeTelemetry.gpu_util_pct),
+        func.avg(NodeTelemetry.gpu_temp_c), func.max(NodeTelemetry.gpu_temp_c), func.count(NodeTelemetry.id),
+    ).filter(NodeTelemetry.node_id == node.id, NodeTelemetry.reported_at >= since).one()
+    stats = {"avg_gpu": round(avg_gpu, 1), "max_gpu": max_gpu, "avg_temp": round(avg_temp, 1),
+             "max_temp": max_temp, "reports": reports} if reports else None
+%%step Send them
+%%find
+    return {**_timing(), "node": data, "minutes": minutes, "history": [_sample(t) for t in points]}
+%%replace
+    return {**_timing(), "node": data, "minutes": minutes, "stats": stats, "history": [_sample(t) for t in points]}
+%%file frontend/src/features/telemetry/Telemetry.jsx
+%%step Read the numbers
+%%find
+  const history = (fresh ? detail.data.history : []).map((p) => ({ ...p, t: toDate(p.at) }))
+%%after
+  const stats = fresh ? detail.data.stats : null
+%%step Draw the cards
+%%find
+              <div className="panel-body grid cols-2">
+%%before
+              {stats && (
+                <div className="panel-body grid cols-4">
+                  <div className="kpi"><div className="label">Average GPU</div><div className="val">{stats.avg_gpu}%</div></div>
+                  <div className="kpi"><div className="label">Highest GPU</div><div className="val">{Math.round(stats.max_gpu)}%</div></div>
+                  <div className="kpi"><div className="label">Average temp</div><div className="val">{stats.avg_temp}°C</div></div>
+                  <div className="kpi"><div className="label">Highest temp</div><div className="val">{Math.round(stats.max_temp)}°C</div></div>
+                </div>
+              )}
+%%test
+def test_it(client, setup):
+    url = f"/telemetry/nodes/{setup['node']}"
+    assert client.get(url, headers=setup["host"]).json()["stats"] is None
+    beat(client, setup, gpu_util_pct=20, gpu_temp_c=50)
+    beat(client, setup, gpu_util_pct=40, gpu_temp_c=61)
+    assert client.get(url, headers=setup["host"]).json()["stats"] == {
+        "avg_gpu": 30, "max_gpu": 40, "avg_temp": 55.5, "max_temp": 61, "reports": 2}
+%%page /host/telemetry?node=3 | 3 | Average GPU ; Highest temp
+
+%%recipe f5-temp-warning | Warn the host before the temperature limit
+%%feature F5
+%%layers Frontend
+%%ask temperature alert; overheating; too hot; notification; warning banner; near limit; throttled warning
+%%what
+A yellow message when a GPU is within 5°C of its limit, and a red one when the limit is reached. It checks all nodes of the host.
+%%file frontend/src/features/telemetry/Telemetry.jsx
+%%step Find the hot nodes
+%%find
+  const every = list.data?.report_every_seconds || 10
+%%after
+  const WARN_BEFORE = 5
+  const hot = nodes.filter((n) => n.latest && n.status !== 'offline' && n.temperature_limit_c
+    && n.latest.gpu_temp_c >= n.temperature_limit_c - WARN_BEFORE)
+%%step Show the messages
+%%find
+      <Alert>{list.error || detail.error}</Alert>
+%%after
+      {hot.map((n) => (
+        <Alert key={n.id} kind={n.latest.gpu_temp_c >= n.temperature_limit_c ? 'err' : 'warn'}>
+          {n.gpu_model} #{n.id} is at {Math.round(n.latest.gpu_temp_c)}°C. Its limit is {n.temperature_limit_c}°C.
+          {n.latest.gpu_temp_c >= n.temperature_limit_c ? ' It takes no new jobs until it cools down.' : ' Check the cooling.'}
+        </Alert>
+      ))}
+%%page /host/telemetry | 3 | Telemetry
+%%mock
+/telemetry/nodes => {"report_every_seconds":10,"offline_after_seconds":30,"nodes":[{"id":3,"gpu_model":"RTX 4080","vram_gb":16,"system_ram_gb":32,"status":"busy","verification_status":"verified","temperature_limit_c":83,"cuda_version":null,"driver_version":null,"agent_api_key":"x","last_report_at":"2026-12-30T10:00:00","latest":{"at":"2026-12-30T10:00:00","gpu_util_pct":90,"vram_used_gb":8,"vram_total_gb":16,"gpu_temp_c":80,"cpu_util_pct":20,"ram_used_gb":9,"ram_total_gb":32,"simulated":false,"gpu_name":"RTX 4080"}}]}
+%%js
+await until(() => text().includes('RTX 4080 #3 is at 80°C. Its limit is 83°C. Check the cooling.')); return true
+%%check
+The practice GPUs stay between 62 and 79°C with a limit of 83°C. Set `WARN_BEFORE = 15` for a moment to see the message.
+
+%%recipe f5-edit-limit | Change the temperature limit on the Telemetry page
+%%feature F5
+%%layers Frontend
+%%ask edit temperature limit; set limit; change threshold; inline edit; update node setting
+%%what
+A small form under the current values. The endpoint `PUT /nodes/{id}` already exists and accepts one field alone.
+%%file frontend/src/features/telemetry/Telemetry.jsx
+%%step Import api
+%%find
+import { workerCommand } from '../../core/api'
+%%replace
+import { api, workerCommand } from '../../core/api'
+%%step Create the form
+%%find
+function Current({ node, now }) {
+%%before
+function LimitForm({ node, onSaved }) {
+  const [value, setValue] = useState(String(node.temperature_limit_c ?? ''))
+  const [message, setMessage] = useState(null)
+  const save = async (e) => {
+    e.preventDefault()
+    try {
+      await api(`/nodes/${node.id}`, { method: 'PUT', body: { temperature_limit_c: value ? Number(value) : null } })
+      setMessage({ kind: 'ok', text: 'Limit saved.' })
+      onSaved()
+    } catch (err) { setMessage({ kind: 'err', text: err.message }) }
+  }
+  return (
+    <form className="card stack" onSubmit={save}>
+      <div className="section-title" style={{ margin: 0 }}>Temperature limit</div>
+      <div className="row gap-sm">
+        <input className="input" type="number" step="1" aria-label="Temperature limit" placeholder="No limit" value={value} onChange={(e) => setValue(e.target.value)} />
+        <button className="btn btn-primary">Save limit</button>
+      </div>
+      <Alert kind={message?.kind} onClose={() => setMessage(null)}>{message?.text}</Alert>
+    </form>
+  )
+}
+
+%%step Put it on the page
+%%find
+              <Current node={node} now={now} />
+%%after
+              <LimitForm key={node.id} node={node} onSaved={() => { reloadList(); reloadDetail() }} />
+%%page /host/telemetry?node=3 | 3 | Temperature limit ; Save limit
+%%js
+await type('[aria-label="Temperature limit"]', '77'); click('Save limit'); await until(() => text().includes('Limit saved.') && text().includes('GPU temperature (limit 77°C)')); await type('[aria-label="Temperature limit"]', '999'); click('Save limit'); await until(() => document.querySelector('form .alert.err')); return true
+%%say
+The server checks the range again with Pydantic (`NodeUpdate`). Changing the limit does not change the hardware, so the node stays verified.
+
+%%recipe f5-csv | Download the telemetry history as CSV
+%%feature F5
+%%layers Frontend
+%%ask export telemetry; download csv; excel report; export history; save chart data
+%%what
+A button beside the time ranges downloads the points you see. It includes a small helper that works for every table.
+%%file frontend/src/core/csv.js
+%%step Create this new file
+%%new
+// Download a list of objects as a CSV file that Excel can open.
+export function downloadCsv(filename, rows) {
+  if (!rows.length) return
+  const clean = (v) => {
+    let s = v == null ? '' : String(v)
+    if (/^[=+\-@]/.test(s)) s = `'${s}`          // Excel must not run text as a formula
+    return `"${s.replace(/"/g, '""')}"`
+  }
+  const head = Object.keys(rows[0])
+  const lines = [head, ...rows.map((r) => head.map((k) => r[k]))].map((line) => line.map(clean).join(','))
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }))
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
+%%file frontend/src/features/telemetry/Telemetry.jsx
+%%step Import the helper
+%%find
+import LineChart from './LineChart'
+%%before
+import { downloadCsv } from '../../core/csv'
+%%step Add the button
+%%find
+                <div className="actions filterbar">
+%%after
+                  <button type="button" className="btn btn-outline btn-sm" disabled={!history.length}
+                    onClick={() => downloadCsv(`node-${node.id}-telemetry.csv`, detail.data.history)}>Export CSV</button>
+%%page /host/telemetry?node=3 | 3 | Export CSV
+%%js
+let saved = null; URL.createObjectURL = (b) => { saved = b; return 'blob:x' }; HTMLAnchorElement.prototype.click = () => {}; await until(() => [...document.querySelectorAll('button')].some((b) => b.textContent === 'Export CSV' && !b.disabled)); [...document.querySelectorAll('button')].find((b) => b.textContent === 'Export CSV').click(); await until(() => saved); return (await saved.text()).includes('gpu_temp_c')
+%%tip
+For another table, import the same helper and call it with a list of objects, for example the blocked accesses: `downloadCsv('blocked.csv', items)`. Never export worker keys.
+
+%%recipe f5-uptime | Show the uptime of the last 24 hours
+%%feature F5
+%%layers API Backend Frontend
+%%ask uptime percentage; availability; how long online; downtime; service level
+%%what
+Counts how many 10-second reports arrived in the last 24 hours and compares that with how many were possible.
+%%file backend/routers/telemetry.py
+%%step Calculate it
+%%find
+def _timing() -> dict:
+%%before
+def uptime(db: Session, node: Node, now: datetime) -> float | None:
+    """Percent of the last 24 hours (or since registration) with reports."""
+    start = max(now - timedelta(hours=24), node.created_at or now)
+    slots = {int((at - start).total_seconds() // 60) for (at,) in db.query(NodeTelemetry.reported_at).filter(
+        NodeTelemetry.node_id == node.id, NodeTelemetry.reported_at >= start)}
+    minutes = int((now - start).total_seconds() // 60) + 1
+    return round(min(100, 100 * len(slots) / minutes), 1) if slots else 0
+
+
+%%step Send it with each node
+%%find
+        "last_report_at": latest.reported_at if latest else None, "latest": _sample(latest),
+%%replace
+        "last_report_at": latest.reported_at if latest else None, "latest": _sample(latest),
+        "uptime_pct": uptime(db, node, datetime.utcnow()),
+%%file frontend/src/features/telemetry/Telemetry.jsx
+%%step Show it
+%%find
+              <div className="between"><span className="muted">Last report</span><b>{ago(node.last_report_at, now)}</b></div>
+%%after
+              <div className="between"><span className="muted">Uptime (24 h)</span><b className="num">{node.uptime_pct}%</b></div>
+%%test
+def test_it(client, db, setup):
+    now = datetime.utcnow()
+    node = db.get(Node, setup["node"])
+    node.created_at = now - timedelta(days=2)
+    values = {k: v for k, v in REPORT.items() if k not in ("cuda_version", "driver_version")}
+    db.add_all([NodeTelemetry(node_id=node.id, reported_at=now - timedelta(minutes=m), **values) for m in range(1, 721)])
+    db.commit()
+    data = client.get("/telemetry/nodes", headers=setup["host"]).json()["nodes"][0]
+    assert 49.5 <= data["uptime_pct"] <= 50.5
+%%page /host/telemetry?node=3 | 3 | Uptime (24 h)
+%%say
+It counts minutes with at least one report. One lost report does not change the result, and two reports in the same minute count once.
+
+%%recipe f5-status-log | Record every status change (new table)
+%%feature F5
+%%layers Database API Backend Frontend
+%%ask status history; log online offline; event log; when did the node go offline; audit; timeline; node events
+%%what
+A new table gets one row each time a node changes, for example from online to offline. SQLAlchemy calls our function for every change, so no place in the code can be forgotten.
+%%file backend/models.py
+%%step Import event
+%%find
+from sqlalchemy.orm import relationship
+%%replace
+from sqlalchemy import event
+from sqlalchemy.orm import relationship
+%%step Add the table and the function
+%%find
+class DriveConnection(Base):
+%%before
+class NodeStatusChange(Base):
+    """One row each time a node's status changes."""
+    __tablename__ = "node_status_changes"
+
+    id = Column(Integer, primary_key=True)
+    node_id = Column(Integer, ForeignKey("nodes.id"), nullable=False, index=True)
+    old_status = Column(String(20), nullable=True)
+    new_status = Column(String(20), nullable=False)
+    changed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+@event.listens_for(Node, "after_update")
+def _log_status(mapper, connection, node):
+    from sqlalchemy import inspect
+    change = inspect(node).attrs.status.history
+    if change.has_changes():
+        connection.execute(NodeStatusChange.__table__.insert().values(
+            node_id=node.id, old_status=change.deleted[0] if change.deleted else None,
+            new_status=node.status, changed_at=datetime.utcnow()))
+
+
+%%file backend/routers/telemetry.py
+%%step Import the table
+%%find
+from models import Job, JobLog, JobRun, Node, NodeTelemetry, Rental, User
+%%replace
+from models import Job, JobLog, JobRun, Node, NodeStatusChange, NodeTelemetry, Rental, User
+%%step Add the endpoint
+%%find
+@router.get("/telemetry/nodes/{node_id}", summary="One node: state, current values and recent history")
+%%before
+@router.get("/telemetry/nodes/{node_id}/changes", summary="The last 20 status changes of my node")
+def status_changes(node_id: int, db: Session = Depends(get_db), host: User = Depends(require_host)):
+    node = db.get(Node, node_id)
+    if node is None or node.host_id != host.id:
+        raise HTTPException(404, "Node not found.")
+    rows = (db.query(NodeStatusChange).filter_by(node_id=node_id)
+            .order_by(NodeStatusChange.id.desc()).limit(20).all())
+    return [{"id": r.id, "old": r.old_status, "new": r.new_status, "at": r.changed_at} for r in rows]
+
+
+%%file frontend/src/features/telemetry/Telemetry.jsx
+%%step Load the changes
+%%find
+  const every = list.data?.report_every_seconds || 10
+%%before
+  const changes = useFetch(selected ? `/telemetry/nodes/${selected.id}/changes` : null)
+%%step Show them
+%%find
+              <Current node={node} now={now} />
+%%after
+              <div className="card stack" style={{ gap: 8 }}>
+                <div className="section-title" style={{ margin: 0 }}>Status changes</div>
+                {changes.data?.length === 0 && <span className="muted">No changes recorded yet.</span>}
+                {changes.data?.map((c) => (
+                  <div key={c.id} className="between"><span>{c.old || 'new'} → <b>{c.new}</b></span><small className="muted">{ago(c.at, now)}</small></div>
+                ))}
+              </div>
+%%test
+def test_it(client, db, setup):
+    beat(client, setup)
+    beat(client, setup, gpu_temp_c=90)
+    beat(client, setup, gpu_temp_c=91)
+    url = f"/telemetry/nodes/{setup['node']}/changes"
+    rows = client.get(url, headers=setup["host"]).json()
+    assert [(r["old"], r["new"]) for r in rows] == [("online", "throttled"), ("offline", "online")]
+    assert client.get(url, headers=setup["other"]).status_code == 404
+%%page /host/telemetry?node=3 | 3 | Status changes ; No changes recorded yet
+%%check
+Stop `demo_data.py --live` for 40 seconds and reload the page. It shows "busy → offline".
+%%say
+This is an event listener, similar to a database trigger. It runs in the same transaction, so a change and its log row are saved together or not at all.
+
+%%recipe f5-power | Report a new value from the GPU (power in watts)
+%%feature F5
+%%layers Database API Backend Frontend
+%%ask gpu power; watts; fan speed; new metric; new sensor; add telemetry field; send another reading; clock speed
+%%what
+One new value through the whole system: nvidia-smi → worker → API → database → page. Copy these steps for fan speed or clock speed.
+%%file backend/models.py
+%%step Add the column
+%%find
+    gpu_temp_c = Column(Float, nullable=False)
+%%after
+    gpu_power_w = Column(Float, nullable=True)
+%%run cd G:\Tensorgrid\backend ; python ..\MEH-docs\templates\add_column.py node_telemetry gpu_power_w FLOAT
+%%step Add it to the existing table
+%%file backend/schemas.py
+%%step Accept it in the report
+%%find
+    gpu_temp_c: float = Field(ge=-20, le=150)
+%%after
+    gpu_power_w: float | None = Field(default=None, ge=0, le=2000)
+%%file backend/routers/telemetry.py
+%%step Send it to the page
+%%find
+        "gpu_name": t.gpu_name,
+%%replace
+        "gpu_name": t.gpu_name, "gpu_power_w": t.gpu_power_w,
+%%file agent/metrics.py
+%%step Ask nvidia-smi for it
+%%find
+GPU_QUERY = "name,utilization.gpu,memory.used,memory.total,temperature.gpu,driver_version"
+%%replace
+GPU_QUERY = "name,utilization.gpu,memory.used,memory.total,temperature.gpu,driver_version,power.draw"
+%%step Read seven values instead of six
+%%find
+    if len(fields) != 6:
+        return None
+    name, util, used, total, temp, driver = fields
+%%replace
+    if len(fields) != 7:
+        return None
+    name, util, used, total, temp, driver, power = fields
+    try:
+        watts = float(power)
+    except ValueError:                      # "[N/A]" on GPUs without a power sensor
+        watts = None
+%%step Return it
+%%find
+                "driver_version": driver}
+%%replace
+                "driver_version": driver, "gpu_power_w": watts}
+%%step Put it into the report
+%%find
+            "vram_total_gb": max(gpu["vram_total_gb"], 0.01), "gpu_temp_c": gpu["gpu_temp_c"],
+%%after
+            "gpu_power_w": gpu.get("gpu_power_w"),
+%%file frontend/src/features/telemetry/Telemetry.jsx
+%%step Show it
+%%find
+              <div className="between"><span className="muted">GPU detected</span><b>{t.gpu_name || '—'}</b></div>
+%%after
+              <div className="between"><span className="muted">GPU power</span><b className="num">{t.gpu_power_w == null ? '—' : `${Math.round(t.gpu_power_w)} W`}</b></div>
+%%test
+def test_it(client, setup):
+    beat(client, setup, gpu_power_w=215.5)
+    url = f"/telemetry/nodes/{setup['node']}"
+    assert client.get(url, headers=setup["host"]).json()["node"]["latest"]["gpu_power_w"] == 215.5
+    beat(client, setup)                          # older workers do not send it
+    assert client.get(url, headers=setup["host"]).json()["node"]["latest"]["gpu_power_w"] is None
+    assert beat(client, setup, gpu_power_w=-5).status_code == 422
+%%skiptests agent/test_agent.py::test_nvidia_smi_output_is_parsed agent/test_agent.py::test_real_report_includes_current_inventory_and_training_disk
+%%agenttest
+def test_it(monkeypatch):
+    import metrics
+    for last, want in (("215.43", 215.43), ("[N/A]", None)):
+        monkeypatch.setattr(metrics, "_run", lambda args: f"RTX 4090, 40, 2048, 24564, 61, 551.86, {last}\n")
+        assert metrics.read_nvidia()["gpu_power_w"] == want
+        assert metrics.read_nvidia()["gpu_temp_c"] == 61
+%%page /host/telemetry?node=3 | 3 | GPU power
+%%check
+Practice data has no power value, so the page shows "—". Send one report yourself to see a number: [[no-gpu]].
+%%tip
+Fan speed: `fan.speed` (percent). Clock: `clocks.sm` (MHz). See all names with `nvidia-smi --help-query-gpu`.
+Two old tests in `agent/test_agent.py` give a pretend nvidia-smi answer with six values. Add a seventh value to them.
+%%say
+The new field is optional. An older worker that does not send it still works, and old rows simply have no value.
+
+%%recipe f5-timing | Change how often nodes report and when they count as offline
+%%feature F5
+%%layers Backend
+%%ask report interval; heartbeat every 5 seconds; offline after; missed reports; timeout; faster update
+%%what
+Two settings decide it: a report every 10 seconds, and offline after 3 missed reports (30 seconds). The worker reads the interval from the server's answer, so the worker does not change.
+%%file backend/config.py
+%%step Report every 5 seconds
+%%find
+AGENT_REPORT_SECONDS: int = int(os.getenv("AGENT_REPORT_SECONDS", "10"))
+%%replace
+AGENT_REPORT_SECONDS: int = int(os.getenv("AGENT_REPORT_SECONDS", "5"))
+%%step Offline after 4 missed reports
+%%find
+AGENT_MISSED_REPORTS: int = int(os.getenv("AGENT_MISSED_REPORTS", "3"))
+%%replace
+AGENT_MISSED_REPORTS: int = int(os.getenv("AGENT_MISSED_REPORTS", "4"))
+%%test
+def test_it(client, setup):
+    answer = beat(client, setup).json()
+    assert (answer["report_every_seconds"], answer["offline_after_seconds"]) == (5, 20)
+%%skiptests test_f5_telemetry.py::test_first_report_brings_node_online_and_records_versions test_f5_telemetry.py::test_missed_reports_mark_node_offline
+%%page /host/telemetry?node=3 | 3 | every 5s ; No report for 20s
+%%tip
+If `AGENT_REPORT_SECONDS` is written in `backend/.env`, that value wins over the code.
+%%say
+The same time decides about billing: a rental ends when the node has been silent longer than this. A very short time would end rentals because of a small network problem.
