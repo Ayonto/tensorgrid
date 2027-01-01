@@ -1,0 +1,75 @@
+{
+ "guide": "JUNU guide",
+ "srs": "(?:2\\.[1-8]|6\\.[1-4]|10\\.[1-5]|12\\.[1-8])",
+ "groups": {
+  "F2": "F2 Job Queue",
+  "F6": "F6 Google Drive Workspaces",
+  "F10": "F10 Reliability and Recovery",
+  "F12": "F12 Hardware Verification",
+  "General": "Any feature",
+  "F1": "More examples",
+  "F8": "More examples"
+ },
+ "tables": [
+  "rental_queues",
+  "job_queue_entries",
+  "drive_connections",
+  "workspaces",
+  "job_outputs",
+  "job_recoveries",
+  "job_runs",
+  "node_verifications",
+  "node_telemetry",
+  "nodes",
+  "rentals",
+  "rental_notices",
+  "jobs",
+  "users"
+ ],
+ "chips": [
+  "F2 Job Queue",
+  "F6 Google Drive Workspaces",
+  "F10 Reliability and Recovery",
+  "F12 Hardware Verification",
+  "Viva",
+  "Database",
+  "API",
+  "Frontend"
+ ],
+ "tests": {
+  "F2": "test_job_queue test_f8_jobs test_rental_jobs",
+  "F6": "test_f6_drive_workspaces",
+  "F10": "test_f8_jobs test_f7_billing test_job_queue",
+  "F12": "test_node_verification test_f1_nodes test_f11_rentals",
+  "F1": "test_f1_nodes test_f11_rentals",
+  "F8": "test_f8_jobs test_f9_studio test_rental_jobs",
+  "General": "test_f1_nodes test_f8_jobs test_f9_studio"
+ },
+ "fixtures": {
+  "F2": [
+   "test_f8_jobs",
+   "test_job_queue"
+  ],
+  "F6": [
+   "test_f6_drive_workspaces"
+  ],
+  "F10": [
+   "test_f7_billing",
+   "test_f8_jobs"
+  ],
+  "F12": [
+   "test_f1_nodes",
+   "test_node_verification"
+  ],
+  "F1": [
+   "test_f1_nodes"
+  ],
+  "F8": [
+   "test_f8_jobs"
+  ],
+  "General": [
+   "test_f1_nodes",
+   "test_f8_jobs"
+  ]
+ }
+}

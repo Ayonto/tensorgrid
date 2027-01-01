@@ -1,0 +1,379 @@
+%%recipe q-move-top | Add a "To top" button to the queue
+%%feature F2
+%%layers Frontend
+%%ask move to top; run next; priority; first in queue; reorder
+%%what
+Puts a waiting job first with one click. The backend already accepts a complete new order.
+%%file frontend/src/features/jobs/JobQueue.jsx
+%%step Add the function
+%%find
+  const settings = body => change('PATCH', '', body)
+%%before
+  function toTop(index) {
+    const order = queue.pending.map(job => job.id)
+    const next = [order[index], ...order.filter((_, i) => i !== index)]
+    change('PUT', '/order', { expected_order: order, job_ids: next })
+  }
+%%step Add the button
+%%find
+              <Move up name={job.name} disabled={blocked || i === 0} onClick={() => move(i, -1)} />
+%%before
+              <button className="btn btn-outline btn-sm" disabled={blocked || i === 0} onClick={() => toTop(i)}>To top</button>
+%%page /jobs/queue?rental_id=1 | 2 | To top ; queue-whisper
+%%js
+await until(() => document.querySelectorAll('.queue-pending').length === 3); [...document.querySelectorAll('.queue-pending')][2].querySelector('button').click(); await until(() => document.querySelector('.queue-pending .t-main').textContent === 'queue-whisper'); return true
+%%check
+Press "To top" on the last job.
+%%say
+The browser sends the order it saw (`expected_order`) and the new order. If a job started in the meantime, the server answers 409 instead of using an old list. This is called optimistic concurrency control.
+
+%%recipe q-sort | Sort the whole queue (by name, or reverse)
+%%feature F2
+%%layers Frontend
+%%ask sort queue; reverse queue; alphabetical; order by name; shortest first
+%%what
+Two buttons that send a new complete order to the existing API.
+%%file frontend/src/features/jobs/JobQueue.jsx
+%%step Add the function
+%%find
+  const settings = body => change('PATCH', '', body)
+%%before
+  function reorder(makeOrder) {
+    const order = queue.pending.map(job => job.id)
+    change('PUT', '/order', { expected_order: order, job_ids: makeOrder([...queue.pending]).map(job => job.id) })
+  }
+%%step Add the buttons
+%%find
+      <Link className="btn btn-primary" to={addJob}>+ Add job</Link>
+    </QueueHeader> : <QueueHeader
+%%replace
+      <button className="btn btn-outline" disabled={blocked || queue.pending.length < 2}
+        onClick={() => reorder(jobs => jobs.sort((a, b) => a.name.localeCompare(b.name)))}>Sort A–Z</button>
+      <button className="btn btn-outline" disabled={blocked || queue.pending.length < 2}
+        onClick={() => reorder(jobs => jobs.reverse())}>Reverse</button>
+      <Link className="btn btn-primary" to={addJob}>+ Add job</Link>
+    </QueueHeader> : <QueueHeader
+%%page /jobs/queue?rental_id=1 | 2 | Sort A–Z ; Reverse
+%%js
+await until(() => document.querySelectorAll('.queue-pending').length === 3); click('Reverse'); await until(() => document.querySelector('.queue-pending .t-main').textContent === 'queue-whisper'); return true
+
+%%recipe q-clear | Remove all waiting jobs (Clear queue)
+%%feature F2
+%%layers API Backend Frontend
+%%ask clear queue; empty queue; cancel all jobs; remove all
+%%what
+Stops every waiting job of the rental. The running job continues.
+%%file backend/routers/jobs.py
+%%step Add the endpoint
+%%find
+@router.delete("/queues/{rental_id}/jobs/{job_id}", summary="Remove a pending job without stopping a running job")
+%%before
+@router.delete("/queues/{rental_id}/jobs", summary="Remove all pending jobs on my rental")
+def clear_queue(rental_id: int, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    rental = _my_rental(db, user, rental_id, edit=True)
+    (db.query(Job).filter_by(rental_id=rental.id, user_id=user.id, status="queued")
+     .update({Job.status: "stopped", Job.finished_at: datetime.utcnow()}))
+    db.commit()
+    return get_queue(rental_id, db, user)
+
+
+%%file frontend/src/features/jobs/JobQueue.jsx
+%%step Add the button
+%%find
+      <Link className="btn btn-primary" to={addJob}>+ Add job</Link>
+    </QueueHeader> : <QueueHeader
+%%replace
+      <button className="btn btn-danger" disabled={blocked || !queue.pending.length}
+        onClick={() => window.confirm('Remove all waiting jobs?') && change('DELETE', '/jobs')}>Clear queue</button>
+      <Link className="btn btn-primary" to={addJob}>+ Add job</Link>
+    </QueueHeader> : <QueueHeader
+%%test
+def test_it(client, project):
+    owner, other, agent, rental, spec = project
+    for _ in range(3):
+        client.post("/jobs", headers=owner, json=spec)
+    client.get(NEXT, headers=agent)                          # the first one starts
+    url = f"/jobs/queues/{rental.id}/jobs"
+    assert client.delete(url, headers=other).status_code == 404
+    got = client.delete(url, headers=owner).json()
+    assert got["pending"] == [] and got["running"]
+%%page /jobs/queue?rental_id=1 | 2 | Clear queue
+%%js
+await until(() => document.querySelectorAll('.queue-pending').length === 3); window.confirm = () => true; click('Clear queue'); await until(() => !document.querySelector('.queue-pending')); return true
+
+%%recipe q-priority | Add a "High priority" checkbox that puts a job first
+%%feature F2
+%%layers API Backend Frontend
+%%ask priority job; urgent; high priority checkbox; skip the queue; checkbox in form
+%%what
+A checkbox in the New job form. A high-priority job enters at the front of the queue instead of the end.
+%%file backend/schemas.py
+%%step Accept the choice
+%%find
+    as_draft: bool = False
+%%after
+    high_priority: bool = False
+%%file backend/job_queue.py
+%%step Allow adding at the front
+%%find
+def enqueue(db, job):
+%%replace
+def enqueue(db, job, *, front=False):
+%%step Use a number before the first job
+%%find
+    rank = (last[0] if last else 0) + 1
+%%after
+    if front:
+        first = (db.query(func.min(QueueEntry.sort_rank)).join(Job, Job.id == QueueEntry.job_id)
+                 .filter(Job.rental_id == job.rental_id, Job.status == "queued").scalar())
+        rank = (1 if first is None else first) - 1
+%%file backend/routers/jobs.py
+%%step Do not try to save the choice as a job column
+%%find
+    job = Job(**payload.model_dump(exclude={"as_draft"}), user_id=user.id,
+%%replace
+    job = Job(**payload.model_dump(exclude={"as_draft", "high_priority"}), user_id=user.id,
+%%step Pass it to the queue
+%%find
+    if not payload.as_draft:
+        job_queue.enqueue(db, job)
+%%replace
+    if not payload.as_draft:
+        job_queue.enqueue(db, job, front=payload.high_priority)
+%%step Keep "Resume" working
+%%find
+if k not in ("rental_id", "as_draft")}
+%%replace
+if k not in ("rental_id", "as_draft", "high_priority")}
+%%find
+    child = Job(**spec.model_dump(exclude={"as_draft"}), user_id=user.id, status="queued")
+%%step Same exclusion for a resumed job
+%%replace
+    child = Job(**spec.model_dump(exclude={"as_draft", "high_priority"}), user_id=user.id, status="queued")
+%%file frontend/src/features/jobs/NewJob.jsx
+%%step Draw the checkbox
+%%find
+            <div className="field"><label htmlFor="arguments">Arguments (optional)</label>
+%%before
+            <label className="field" style={{ display: 'block' }}>
+              <input type="checkbox" checked={!!spec.high_priority}
+                onChange={(e) => setChanges((old) => ({ ...old, high_priority: e.target.checked }))} /> High priority (run before other waiting jobs)
+            </label>
+%%test
+def test_it(client, project):
+    owner, _, _, rental, spec = project
+    names = [("a", False), ("b", False), ("c", True), ("d", True)]
+    for name, high in names:
+        assert client.post("/jobs", headers=owner, json={**spec, "name": name, "high_priority": high}).status_code == 201
+    pending = client.get(f"/jobs/queues/{rental.id}", headers=owner).json()["pending"]
+    assert [j["name"] for j in pending] == ["d", "c", "a", "b"]
+%%page /jobs/new?rental_id=1&workspace_id=1 | 2 | High priority
+%%mock
+/workspaces/1 => {"id":1,"name":"resnet-finetune","drive_folder_id":"x","drive_folder_path":"My Drive / research","files":[{"path":"train.py","copyable":true},{"path":"requirements.txt","copyable":true}],"truncated":false,"script":{"path":"train.py"},"script_missing":false}
+%%js
+let sent; const old = window.fetch; window.fetch = (u, o) => { if (String(u).endsWith('/api/jobs') && o?.method === 'POST') { sent = JSON.parse(o.body); return new Promise(() => {}) } return old(u, o) }; document.querySelector('form input[type=checkbox]').click(); await sleep(100); document.querySelector('button[value="draft"]').click(); await until(() => sent); return sent.high_priority === true
+%%say
+Each waiting job has a `sort_rank`. The worker always takes the lowest number. Going to the front means using the lowest number minus one.
+
+%%recipe q-stats | Show how many jobs wait and for how long
+%%feature F2
+%%layers Frontend
+%%ask queue length; waiting time; number of waiting jobs; queue information
+%%what
+A line of text above the table with the number of waiting jobs and the oldest waiting time.
+%%file frontend/src/features/jobs/JobQueue.jsx
+%%step Import timeAgo
+%%find
+import { dateTime, toDate } from '../../core/format'
+%%replace
+import { dateTime, timeAgo, toDate } from '../../core/format'
+%%step Show the text
+%%find
+    <section className="panel table-wrap">
+%%before
+    {queue.pending.length > 0 && <p className="muted">
+      <b>{queue.pending.length}</b> waiting · oldest submitted {timeAgo(queue.pending.map(job => job.submitted_at).sort()[0])}
+    </p>}
+%%page /jobs/queue?rental_id=1 | 2 | waiting · oldest submitted
+
+%%recipe f8-limit-queue | Limit the number of waiting jobs
+%%feature F2
+%%layers API Backend
+%%ask maximum queue length; limit jobs; queue full; only 5 jobs; max waiting jobs
+%%what
+At most 5 jobs can wait on one rental. Drafts do not count.
+%%file backend/routers/jobs.py
+%%step Choose the limit
+%%find
+def require_researcher(user: User = Depends(get_current_user)):
+%%before
+MAX_WAITING_JOBS = 5
+
+
+%%step Check inside the lock, so two requests cannot both pass
+%%find
+        raise HTTPException(409, "This rental has ended.")
+%%after
+    if not spec.as_draft:
+        waiting = db.query(Job).filter_by(rental_id=rental.id, status="queued").count()
+        if waiting >= MAX_WAITING_JOBS:
+            raise HTTPException(409, f"The queue is full. At most {MAX_WAITING_JOBS} jobs can wait.")
+%%test
+def test_it(client, project):
+    owner, _, _, _, spec = project
+    codes = [client.post("/jobs", headers=owner, json=spec).status_code for _ in range(6)]
+    assert codes == [201] * 5 + [409]
+    assert client.post("/jobs", headers=owner, json={**spec, "as_draft": True}).status_code == 201
+
+%%recipe f1-verify-rules | Change what counts as "Verified"
+%%feature F12
+%%layers Backend
+%%ask hardware verification rule; tolerance; ignore python version; mismatch; change matching; verification logic
+%%what
+Verification compares the host's form with the worker's report, field by field. This example accepts 10% memory difference and no longer checks Python versions.
+%%file backend/verification.py
+%%step Allow more memory difference (0.5 GiB or 10%)
+%%find
+        return math.isclose(advertised, actual, abs_tol=.5, rel_tol=.02)
+%%replace
+        return math.isclose(advertised, actual, abs_tol=.5, rel_tol=.10)
+%%step Always accept the Python versions
+%%find
+        return bool(advertised) and set(advertised).issubset(actual)
+%%replace
+        return True
+%%test
+def test_it():
+    from verification import _matches
+    assert _matches("vram_gb", 24, 22) and not _matches("vram_gb", 24, 20)
+    assert _matches("python_versions", ["3.10"], ["3.12"])
+%%skiptests test_node_verification.py
+%%check
+The result only changes after a new report from a real worker. Without one, show it with a small automatic test: [[test-api]].
+%%say
+A GPU model must match exactly after cleaning the text (`_model` removes "NVIDIA", "GeForce", spaces and ™). Memory has a tolerance because drivers reserve some of it. Disk only needs to be at least what was promised.
+
+%%recipe f1-verify-cooldown | Limit how often Re-verify can be pressed
+%%feature F12
+%%layers API Backend
+%%ask cooldown; rate limit button; once per minute; prevent spam; wait before trying again
+%%what
+A host can ask for a new hardware check only once every 60 seconds.
+%%file backend/routers/nodes.py
+%%step Import the time tools
+%%find
+import io
+%%before
+from datetime import datetime, timedelta
+%%step Check the last request
+%%find
+    result = check_out(request_check(db, node))
+%%before
+    recent = (db.query(NodeVerification).filter_by(node_id=node.id, reason="requested")
+              .filter(NodeVerification.checked_at > datetime.utcnow() - timedelta(seconds=60)).first())
+    if recent:
+        raise HTTPException(status_code=429, detail="Wait one minute before asking for another check.")
+%%test
+def test_it(client, two_hosts):
+    a = two_hosts["a"]
+    nid = client.post("/nodes", json=NODE, headers=a).json()["id"]
+    assert client.post(f"/nodes/{nid}/verification", headers=a).status_code == 200
+    assert client.post(f"/nodes/{nid}/verification", headers=a).status_code == 429
+%%check
+Press Re-verify, then call it again from http://localhost:8000/docs. The page disables the button while a check is waiting, so the second click is easier to show in Swagger.
+
+%%recipe f1-filter-verified | Add an on/off filter (verified GPUs only), frontend only
+%%feature F12
+%%layers Frontend
+%%ask verified only; toggle filter; switch filter; hide my own nodes; filter without changing backend; checkbox filter
+%%what
+A switch that hides GPUs which are not verified. The data is already in the browser, so only one file changes.
+%%file frontend/src/features/marketplace/Marketplace.jsx
+%%step Starting value
+%%find
+const DEFAULTS = { q: '', minVram: null, maxPrice: '', onlineOnly: false, sort: 'price_asc' }
+%%replace
+const DEFAULTS = { q: '', minVram: null, maxPrice: '', onlineOnly: false, verifiedOnly: false, sort: 'price_asc' }
+%%step Filter the list
+%%find
+  const nodes = f.onlineOnly ? ready : listings
+%%replace
+  const nodes = (f.onlineOnly ? ready : listings)?.filter((n) => !f.verifiedOnly || n.verification_status === 'verified')
+%%step Draw the switch
+%%find
+            <div className="section-title">Availability</div>
+%%after
+            <div className="between" style={{ fontSize: 13, marginBottom: 12 }}>
+              <span>Verified only</span>
+              <Switch on={f.verifiedOnly} onChange={set('verifiedOnly')} label="Verified only" />
+            </div>
+%%page /marketplace | 2 | Verified only ; RTX 3060
+%%js
+document.querySelector('[aria-label="Verified only"]').click(); await until(() => !text().includes('RTX 3060')); return true
+%%check
+Turn the switch on. The unverified RTX 3060 disappears.
+%%tip
+Hide my own nodes: `.filter((n) => !f.hideMine || n.host_id !== user.id)`.
+Only instant rental: `.filter((n) => !f.instantOnly || n.auto_accept)`.
+%%say
+`useState` holds the filter values. When the switch changes, React runs the component again and `filter()` builds the new list. No new API call is needed.
+
+%%recipe f1-new-key | Add a "New key" button (replace the worker key)
+%%feature F12
+%%layers API Backend Frontend
+%%ask regenerate API key; reset key; rotate key; new endpoint with button; generate random key
+%%what
+If a worker key leaks, the host can replace it. The old key stops working immediately. It is refused during an active rental, because that would cut off the running worker.
+%%file backend/routers/nodes.py
+%%step Add the endpoint
+%%find
+@router.get("/{node_id}", response_model=NodePublic, summary="Node detail")
+%%before
+@router.post("/{node_id}/key", response_model=NodeOwner, summary="Replace the worker agent key")
+def new_key(node_id: int, db: Session = Depends(get_db), host: User = Depends(require_host)):
+    node = _own_node(lock_node(db, node_id), host)
+    if db.query(Rental).filter_by(node_id=node.id, status="active").first():
+        raise HTTPException(status_code=409, detail="Wait until the active rental ends before replacing the key.")
+    node.agent_api_key = "tg_live_" + secrets.token_hex(8)
+    db.commit()
+    db.refresh(node)
+    return _serialize(node, with_key=True)
+
+
+%%file frontend/src/features/marketplace/MyNodes.jsx
+%%step Add the click function
+%%find
+  const list = nodes || []
+%%before
+  const newKey = async (n) => {
+    if (!window.confirm(`Replace the key of ${n.gpu_model}? The old key stops working.`)) return
+    setErr(null)
+    try {
+      await api(`/nodes/${n.id}/key`, { method: 'POST' })
+      setMsg('New key created. Copy it to the worker.')
+      reload()
+    } catch (e) {
+      setErr(e.message)
+    }
+  }
+
+%%step Add the button
+%%find
+                      <button className="btn btn-ghost btn-sm" onClick={() => setRemoving(n)}>Remove</button>
+%%before
+                      <button className="btn btn-ghost btn-sm" onClick={() => newKey(n)}>New key</button>
+%%test
+def test_it(client, two_hosts):
+    a = two_hosts["a"]
+    n = client.post("/nodes", json=NODE, headers=a).json()
+    fresh = client.post(f"/nodes/{n['id']}/key", headers=a).json()["agent_api_key"]
+    assert fresh.startswith("tg_live_") and fresh != n["agent_api_key"]
+    assert client.get("/agent/config", headers={"X-Agent-Key": n["agent_api_key"]}).status_code == 401
+    assert client.get("/agent/config", headers={"X-Agent-Key": fresh}).status_code == 200
+    assert client.post(f"/nodes/{n['id']}/key", headers=two_hosts["b"]).status_code == 404
+%%page /host/nodes | 3 | New key
+%%js
+window.confirm = () => true; [...document.querySelectorAll('tr')].find(r => r.textContent.includes('Tesla T4')).querySelectorAll('button').forEach(b => b.textContent === 'New key' && b.click()); await until(() => text().includes('New key created')); return true
+%%say
+`secrets.token_hex` gives random text that cannot be guessed. Normal `random` must not be used for keys.
+

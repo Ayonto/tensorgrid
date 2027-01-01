@@ -1,0 +1,380 @@
+%%recipe f12-summary | Count verified and mismatched nodes on My Nodes
+%%feature F12
+%%layers Frontend
+%%ask verification summary; how many verified; warning mismatch; count pending; dashboard card; alert host
+%%what
+Three numbers and a warning that names the nodes with a mismatch. The list already contains the status of each node.
+%%file frontend/src/features/marketplace/MyNodes.jsx
+%%step Count
+%%find
+  const sessions = list.reduce((a, n) => a + n.sessions_count, 0)
+%%before
+  const count = (status) => list.filter((n) => n.verification_status === status).length
+  const wrong = list.filter((n) => n.verification_status === 'mismatch')
+%%step Show them
+%%find
+      <div className="grid cols-4 summary-grid" style={{ marginBottom: 18 }}>
+%%before
+      {wrong.length > 0 && <Alert kind="warn">These nodes cannot be rented until you correct them:{' '}
+        {wrong.map((n) => <Link key={n.id} className="btn-link" to={`/host/nodes/${n.id}/verification`}>{n.gpu_model} #{n.id}{' '}</Link>)}</Alert>}
+      <div className="filterbar" style={{ marginBottom: 14 }}>
+        <span className="badge ok">{count('verified')} verified</span>
+        <span className="badge busy">{count('pending')} pending</span>
+        <span className="badge err">{count('mismatch')} mismatch</span>
+      </div>
+%%page /host/nodes | 3 | verified ; pending ; mismatch
+%%js
+await until(() => /[1-9]\d* verified/.test(text())); return true
+
+%%recipe f12-history-filter | Filter the verification history by result
+%%feature F12
+%%layers API Backend Frontend
+%%ask filter history; only mismatch; history by status; query parameter; verification log filter
+%%what
+A dropdown above the history. The server filters, because the page only has 10 entries at a time.
+%%file backend/routers/nodes.py
+%%step Accept the value
+%%find
+                 limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0)):
+    node = _own_node(db.get(Node, node_id), host)
+    checks = (db.query(NodeVerification).filter_by(node_id=node.id)
+%%replace
+                 limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0),
+                 result: str | None = Query(None, pattern="^(verified|mismatch|pending)$")):
+    node = _own_node(db.get(Node, node_id), host)
+    wanted = {"status": result} if result else {}
+    checks = (db.query(NodeVerification).filter_by(node_id=node.id, **wanted)
+%%file frontend/src/features/marketplace/HardwareVerification.jsx
+%%step Remember and send the choice
+%%find
+  const { data, error, reload } = useSnapshot([base + '?offset=' + offset], 7000)
+%%replace
+  const [result, setResult] = useState('')
+  const { data, error, reload } = useSnapshot([base + '?offset=' + offset + (result ? '&result=' + result : '')], 7000)
+%%step Draw the dropdown
+%%find
+          <div className="panel-head"><h3>Verification history</h3></div>
+          {!history.length && <div className="panel-body muted">The first worker report will appear here.</div>}
+%%replace
+          <div className="panel-head"><h3>Verification history</h3>
+            <select className="select actions" style={{ width: 'auto' }} aria-label="Result" value={result}
+              onChange={e => { setOffset(0); setResult(e.target.value) }}>
+              <option value="">All results</option><option value="verified">Verified</option>
+              <option value="mismatch">Mismatch</option><option value="pending">Pending</option>
+            </select></div>
+          {!history.length && <div className="panel-body muted">{result ? 'No check with this result.' : 'The first worker report will appear here.'}</div>}
+%%test
+def test_it(client, setup):
+    host, _, _, agent, nid = setup
+    beat(client, agent, vram_total_gb=12)
+    beat(client, agent)
+    url = f"/nodes/{nid}/verification"
+    statuses = lambda q: [c["status"] for c in client.get(url + q, headers=host).json()["history"]]
+    assert statuses("") == ["verified", "mismatch"]
+    assert statuses("?result=mismatch") == ["mismatch"] and statuses("?result=pending") == []
+    assert client.get(url + "?result=x", headers=host).status_code == 422
+%%page /host/nodes/7/verification | 3 | Verification history
+%%js
+await pick('[aria-label="Result"]', 'mismatch'); await until(() => document.querySelectorAll('.hw-history details').length === 1 && text().includes('System RAM')); await pick('[aria-label="Result"]', 'pending'); await until(() => text().includes('No check with this result.')); return true
+
+%%recipe f12-difference | Show how large the difference is
+%%feature F12
+%%layers Frontend
+%%ask difference; less than registered; compare numbers; how much missing; side by side; comparison column
+%%what
+A mismatch of a number shows the difference under "Detected", for example "32 GiB less".
+%%file frontend/src/features/marketplace/HardwareVerification.jsx
+%%step Calculate the difference
+%%find
+function Comparison({ registered, check }) {
+%%before
+function Difference({ name, registered, detected }) {
+  if (typeof registered !== 'number' || typeof detected !== 'number' || registered === detected) return null
+  const gap = Math.round(Math.abs(detected - registered) * 10) / 10
+  return <div className="help" style={{ margin: 0 }}>{format(name, gap)} {detected < registered ? 'less' : 'more'} than registered</div>
+}
+
+%%step Show it
+%%find
+        <td data-label="Detected">{format(key, reading)}</td>
+%%replace
+        <td data-label="Detected">{format(key, reading)}{mismatch && <Difference name={key} registered={registered[key]} detected={reading} />}</td>
+%%page /host/nodes/7/verification | 3 | Verification history
+%%js
+await until(() => document.querySelectorAll('.hw-history details').length > 0); document.querySelectorAll('.hw-history details').forEach((d) => { d.open = true }); await until(() => /\d+ GiB (less|more) than registered/.test(text())); return true
+
+%%recipe f12-verify-all | Check all my nodes with one button
+%%feature F12
+%%layers API Backend Frontend
+%%ask re-verify all; check all nodes; bulk action; verify everything; one button for all
+%%what
+Asks for a fresh report from each node of the host. Each node stays closed for new rentals until its worker reports again.
+%%file backend/routers/nodes.py
+%%step Add the endpoint
+%%find
+@router.post("/{node_id}/verification", summary="Require a fresh worker report to verify this node")
+%%before
+@router.post("/verification", summary="Require fresh worker reports from all my nodes")
+def reverify_all(db: Session = Depends(get_db), host: User = Depends(require_host)):
+    ids = [i for (i,) in db.query(Node.id).filter(Node.host_id == host.id, Node.status != "removed").order_by(Node.id)]
+    for node_id in ids:
+        request_check(db, lock_node(db, node_id))
+    db.commit()
+    return {"requested": len(ids)}
+
+
+%%file frontend/src/features/marketplace/MyNodes.jsx
+%%step Add the click function
+%%find
+  const list = nodes || []
+%%before
+  const verifyAll = async () => {
+    setErr(null)
+    try {
+      const r = await api('/nodes/verification', { method: 'POST' })
+      setMsg(`New hardware check requested for ${r.requested} nodes.`)
+      reload()
+    } catch (e) { setErr(e.message) }
+  }
+
+%%step Add the button
+%%find
+        <div className="actions"><DownloadAgent />
+%%replace
+        <div className="actions"><button className="btn btn-outline" onClick={verifyAll}>Re-verify all</button><DownloadAgent />
+%%test
+def test_it(client, setup):
+    host, other, renter, agent, nid = setup
+    beat(client, agent)
+    client.post("/nodes", headers=other, json=LISTING)
+    assert client.post("/nodes/verification", headers=host).json() == {"requested": 1}
+    assert client.get("/nodes/mine", headers=host).json()[0]["verification_status"] == "pending"
+    assert beat(client, agent)["verification_status"] == "verified"
+    assert client.post("/nodes/verification", headers=renter).status_code == 403
+%%page /host/nodes | 3 | Re-verify all
+%%js
+click('Re-verify all'); await until(() => text().includes('New hardware check requested for 8 nodes.')); return true
+%%check
+Practice nodes have no real worker, so they stay "Pending" afterwards. Start again with `demo_data.py --fresh --live`.
+%%say
+Active rentals continue. The check only decides about new rentals.
+
+%%recipe f12-start-file | Add a start file to the worker ZIP
+%%feature F12
+%%layers Backend
+%%ask add file to zip; start.bat; easy start; installer; zip download; worker package; one click start
+%%what
+The ZIP gets a `start.bat`. A Windows host opens it with a double click. It installs the packages and asks for the key.
+%%file backend/routers/nodes.py
+%%step Write the file into the ZIP
+%%find
+            bundle.write(path, name)
+%%after
+        server = str(request.base_url).rstrip("/")
+        bundle.writestr("start.bat", "\r\n".join([
+            "@echo off", "cd /d %~dp0", "python -m pip install -r requirements.txt",
+            f"python agent.py --server {server} --prompt-key", "pause", ""]))
+%%step Read the server's address from the request
+%%find
+def worker_agent(_: User = Depends(require_host)):
+%%replace
+def worker_agent(request: Request, _: User = Depends(require_host)):
+%%step Import Request
+%%find
+from fastapi import APIRouter
+%%replace
+from fastapi import Request
+from fastapi import APIRouter
+%%skiptests test_node_verification.py::test_worker_zip_is_host_only_and_contains_just_runtime_files
+%%test
+def test_it(client, setup):
+    host, _, _, agent, _ = setup
+    data = client.get("/nodes/worker-agent.zip", headers=host).content
+    with zipfile.ZipFile(io.BytesIO(data)) as files:
+        text = files.read("start.bat").decode()
+    assert "python agent.py --server http://testserver --prompt-key" in text
+    assert agent["X-Agent-Key"] not in text
+%%check
+Open My Nodes, press Download worker ZIP and look into the file.
+%%tip
+On the hosted website the backend is behind a proxy. Write the address as text there, because `base_url` can show the internal address.
+%%say
+The key is not in the ZIP. The worker asks for it, so a shared ZIP does not give anyone access to the node.
+
+%%recipe f12-os | Verify a new specification (operating system)
+%%feature F12
+%%layers Database API Backend Frontend
+%%ask new specification; verify another field; operating system; add hardware field; detect storage type; new check; compare more
+%%what
+One new field through the whole verification: the host registers it, the worker detects it, the server compares it and the page shows it. Use the same steps for any other specification.
+%%file backend/models.py
+%%step Add the column
+%%find
+    system_ram_gb = Column(Integer, nullable=False)
+%%after
+    os_name = Column(String(20), nullable=True)
+%%run cd G:\Tensorgrid\backend ; python ..\JUNU-docs\templates\add_column.py nodes os_name "VARCHAR(20)"
+%%step Add it to the existing table
+%%file backend/schemas.py
+%%step Accept it when a node is registered
+%%find
+    system_ram_gb: int = Field(gt=0, le=4096)
+%%after
+    os_name: Literal["Windows", "Linux", "macOS"] | None = None
+%%step Accept it when a node is edited
+%%find
+    system_ram_gb: int | None = Field(default=None, gt=0, le=4096)
+%%after
+    os_name: Literal["Windows", "Linux", "macOS"] | None = None
+%%step Show it to everyone
+%%find
+    system_ram_gb: int
+    free_disk_gb: int | None = None
+%%replace
+    system_ram_gb: int
+    os_name: str | None = None
+    free_disk_gb: int | None = None
+%%step Accept it from the worker
+%%find
+    work_path_error: str | None = Field(default=None, max_length=200)
+%%after
+    os_name: str | None = Field(default=None, max_length=20)
+%%file backend/verification.py
+%%step Add it to the compared fields
+%%find
+               "free_disk_gb", "python_versions")
+INVENTORY_FIELDS = {"cpu_model",
+%%replace
+               "free_disk_gb", "python_versions", "os_name")
+INVENTORY_FIELDS = {"os_name", "cpu_model",
+%%step Accept old listings and old workers without this value
+%%find
+    return advertised == actual
+%%replace
+    if field == "os_name":
+        return advertised is None or actual is None or advertised == actual
+    return advertised == actual
+%%step Read it from the report
+%%find
+    mismatches = [field for field, value in registered(node).items()
+%%before
+    actual["os_name"] = report.os_name
+%%file backend/routers/nodes.py
+%%step Save it
+%%find
+        system_ram_gb=payload.system_ram_gb,
+%%after
+        os_name=payload.os_name,
+%%step Send it
+%%find
+        "system_ram_gb": node.system_ram_gb,
+%%after
+        "os_name": node.os_name,
+%%step Allow empty for this field
+%%find
+        if value is None and field != "temperature_limit_c":
+%%replace
+        if value is None and field not in ("temperature_limit_c", "os_name"):
+%%file agent/hardware.py
+%%step Detect it on the host's PC
+%%find
+def inventory():
+    data = {}
+%%replace
+def inventory():
+    data = {"os_name": {"Darwin": "macOS"}.get(platform.system(), platform.system())}
+%%file frontend/src/features/marketplace/NodeForm.jsx
+%%step Starting value
+%%find
+  gpu_model: '', vram_gb: '',
+%%replace
+  os_name: '', gpu_model: '', vram_gb: '',
+%%step Send it
+%%find
+    free_disk_gb: Number(v.free_disk_gb),
+%%after
+    os_name: v.os_name || null,
+%%step Draw the dropdown
+%%find
+          <div className="section-title">Training location</div>
+%%before
+          <Field label="Operating system">
+            <select className="select" aria-label="Operating system" value={v.os_name} onChange={set('os_name')}>
+              <option value="">Not stated</option><option>Windows</option><option>Linux</option><option>macOS</option>
+            </select>
+          </Field>
+%%file frontend/src/features/marketplace/HardwareVerification.jsx
+%%step Show it in the comparison
+%%find
+['python_versions', 'Python versions'],
+%%replace
+['python_versions', 'Python versions'],
+  ['os_name', 'Operating system'],
+%%test
+def test_it(client, setup):
+    host, _, _, agent, nid = setup
+    assert beat(client, agent)["verification_status"] == "verified"                   # old worker, old listing
+    client.put(f"/nodes/{nid}", headers=host, json={"os_name": "Linux"})
+    answer = beat(client, agent, os_name="Windows")
+    assert answer["verification_status"] == "mismatch" and answer["mismatched_fields"] == ["os_name"]
+    assert beat(client, agent, os_name="Linux")["verification_status"] == "verified"
+    assert client.put(f"/nodes/{nid}", headers=host, json={"os_name": "Amiga"}).status_code == 422
+%%agenttest
+def test_it():
+    import hardware
+    assert hardware.inventory()["os_name"] in ("Windows", "Linux", "macOS")
+%%page /host/nodes/7/edit | 3 | Operating system
+%%js
+await pick('[aria-label="Operating system"]', 'Linux'); click('Save changes'); await until(() => text().includes('Changes saved.')); return true
+%%say
+Five places belong together: the column, the two schemas, `SPEC_FIELDS`, the worker's `inventory()` and the `fields` list in the page. `SPEC_FIELDS` also decides which edits start a new check.
+
+%%recipe f12-min-hardware | Refuse nodes that are too small
+%%feature F12
+%%layers API Backend Frontend
+%%ask minimum vram; minimum requirements; only 8 GB or more; reject small gpu; validation rule; entry requirement
+%%what
+New nodes need at least 6 GB VRAM and 8 GB RAM. Existing nodes stay.
+%%file backend/schemas.py
+%%step Raise the minimum for VRAM
+%%find
+    vram_gb: int = Field(gt=0, le=256)
+%%replace
+    vram_gb: int = Field(ge=6, le=256)
+%%step Raise the minimum for RAM
+%%find
+    system_ram_gb: int = Field(gt=0, le=4096)
+%%replace
+    system_ram_gb: int = Field(ge=8, le=4096)
+%%file frontend/src/features/marketplace/NodeForm.jsx
+%%step Let the check use a minimum
+%%find
+  const int = (k, max, label) => {
+    const n = Number(v[k])
+    if (!Number.isInteger(n) || n < 1 || n > max) e[k] = `${label} must be a whole number between 1 and ${max}.`
+  }
+%%replace
+  const int = (k, max, label, min = 1) => {
+    const n = Number(v[k])
+    if (!Number.isInteger(n) || n < min || n > max) e[k] = `${label} must be a whole number between ${min} and ${max}.`
+  }
+%%step Set the minimum for VRAM
+%%find
+  int('vram_gb', 256, 'VRAM')
+%%replace
+  int('vram_gb', 256, 'VRAM', 6)
+%%step Set the minimum for RAM
+%%find
+  int('system_ram_gb', 4096, 'System RAM')
+%%replace
+  int('system_ram_gb', 4096, 'System RAM', 8)
+%%test
+def test_it(client, setup):
+    host = setup[0]
+    post = lambda **change: client.post("/nodes", headers=host, json={**LISTING, **change}).status_code
+    assert (post(vram_gb=5), post(system_ram_gb=7), post(vram_gb=6, system_ram_gb=8)) == (422, 422, 201)
+%%page /host/nodes/new | 3 | Register a compute node
+%%js
+const input = [...document.querySelectorAll('.field')].find((l) => l.textContent.startsWith('VRAM')).querySelector('input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '4'); input.dispatchEvent(new Event('input', { bubbles: true })); await sleep(100); click('Save node'); await until(() => text().includes('VRAM must be a whole number between 6 and 256.')); return true
+%%tip
+`NodeUpdate` still allows smaller values, so a host can edit an old small node. Change it there too if the examiner wants the rule for edits.

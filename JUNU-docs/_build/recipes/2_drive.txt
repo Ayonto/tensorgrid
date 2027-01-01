@@ -1,0 +1,478 @@
+%%recipe f6-search | Search the workspace files and show the total size
+%%feature F6
+%%layers Frontend
+%%ask search files; filter files; find file; total size; number of files; file type filter
+%%what
+A search box above the file table. The list is already in the browser.
+%%file frontend/src/features/drive/Workspaces.jsx
+%%step Remember the text and filter the list
+%%find
+  const isConfig = (f) => ws.config_types.includes(ext(f.path))
+%%after
+  const [query, setQuery] = useState('')
+  const shown = ws.files.filter((f) => f.path.toLowerCase().includes(query.trim().toLowerCase()))
+  const total = ws.files.reduce((sum, f) => sum + f.size, 0)
+%%step Draw the box
+%%find
+      <div className="panel-head"><h3>Files</h3>
+%%replace
+      <div className="panel-head"><h3>Files</h3>
+        <label className="search actions"><input type="search" placeholder="File name…" aria-label="Search files"
+          value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+%%step Show the total size
+%%find
+{ws.truncated ? ' (first 1000 shown)' : ''}</span>
+%%replace
+{ws.truncated ? ' (first 1000 shown)' : ''} · {fileSize(total)}</span>
+%%step Show the filtered list
+%%find
+              {ws.files.map((f) => {
+%%replace
+              {shown.length === 0 && <tr><td colSpan="4" className="muted">No file matches “{query}”.</td></tr>}
+              {shown.map((f) => {
+%%page /workspaces | 2 | train.py ; config.yaml
+%%js
+await type('[aria-label="Search files"]', 'csv'); await until(() => document.querySelectorAll('tbody tr').length === 1 && text().includes('data/train.csv')); await type('[aria-label="Search files"]', 'zzz'); await until(() => text().includes('No file matches')); return true
+
+%%recipe f6-types | Allow other file types as script or config file
+%%feature F6
+%%layers Backend
+%%ask file type; extension; allow txt; allow csv; config type; notebook; ipynb; mark other files
+%%what
+The "Config" button appears for the endings in one list. This adds `.txt` and `.csv`. The page reads the list from the server, so only one line changes.
+%%file backend/routers/drive_workspaces.py
+%%step Add the endings
+%%find
+CONFIG_TYPES = (".json", ".yaml", ".yml", ".toml", ".cfg", ".ini", ".conf")
+%%replace
+CONFIG_TYPES = (".json", ".yaml", ".yml", ".toml", ".cfg", ".ini", ".conf", ".txt", ".csv")
+%%test
+def test_it(client, connected, workspace):
+    url = f"/workspaces/{workspace['id']}"
+    put = lambda **body: client.put(url + "/marks", json=body, headers=connected["h"])
+    assert put(config_file_id="csv").json()["config"]["path"] == "data/train.csv"
+    assert put(script_file_id="csv").status_code == 422
+%%page /workspaces | 2 | .txt .csv
+%%js
+await until(() => [...document.querySelectorAll('tbody tr')].find((r) => r.textContent.includes('requirements.txt'))?.textContent.includes('Config')); return true
+%%tip
+Notebooks (`.ipynb`) as a training script need more work: the worker starts `python <file>`, and `validate_spec` in `backend/job_execution.py` accepts only `.py`.
+
+%%recipe f6-rename | Rename a workspace
+%%feature F6
+%%layers API Backend Frontend
+%%ask rename workspace; edit workspace name; change name; patch; update; edit button
+%%what
+A new endpoint and a popup with one input. The Drive folder keeps its name.
+%%file backend/schemas.py
+%%step Describe the request
+%%find
+class WorkspaceMarks(BaseModel):
+%%before
+class WorkspaceRename(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=120)
+
+
+%%file backend/routers/drive_workspaces.py
+%%step Import it
+%%find
+from schemas import DriveConnect, WorkspaceCreate, WorkspaceMarks
+%%replace
+from schemas import DriveConnect, WorkspaceCreate, WorkspaceMarks, WorkspaceRename
+%%step Add the endpoint
+%%find
+@router.put("/workspaces/{workspace_id}/marks", summary="Mark the training script and the config file")
+%%before
+@router.patch("/workspaces/{workspace_id}", summary="Rename a workspace (Drive is untouched)")
+def rename_workspace(workspace_id: int, payload: WorkspaceRename, db: Session = Depends(get_db),
+                     user: User = Depends(get_current_user)):
+    ws = _workspace(db, user, workspace_id)
+    ws.name = payload.name
+    db.commit()
+    db.refresh(ws)
+    return _ws_out(ws)
+
+
+%%file frontend/src/features/drive/Workspaces.jsx
+%%step Let the detail tell the page about a change
+%%find
+function WorkspaceDetail({ id, onRemoved, onError }) {
+%%replace
+function WorkspaceDetail({ id, onRemoved, onError, onRenamed }) {
+  const [name, setName] = useState(null)          // null = popup closed
+  const rename = async () => {
+    setBusy(true)
+    try {
+      const out = await api(`/workspaces/${id}`, { method: 'PATCH', body: { name } })
+      setData((d) => ({ ...d, name: out.name }))
+      setName(null)
+      onRenamed()
+    } catch (e) {
+      onError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+%%step Add the button
+%%find
+            <button className="btn btn-ghost btn-sm" onClick={() => setRemoving(true)}>Remove</button>
+%%before
+            <button className="btn btn-ghost btn-sm" onClick={() => setName(ws.name)}>Rename</button>
+%%step Add the popup
+%%find
+      {removing && (
+%%before
+      {name !== null && (
+        <Confirm title="Rename workspace" confirmLabel="Save name" busy={busy} disabled={!name.trim()}
+          onConfirm={rename} onCancel={() => setName(null)}>
+          <input className="input" aria-label="Workspace name" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
+        </Confirm>
+      )}
+%%step Load the list again after a change
+%%find
+                <WorkspaceDetail key={selected.id} id={selected.id} onError={setErr}
+%%replace
+                <WorkspaceDetail key={selected.id} id={selected.id} onError={setErr} onRenamed={list.reload}
+%%test
+def test_it(client, make_user, login, connected, workspace):
+    url = f"/workspaces/{workspace['id']}"
+    assert client.patch(url, json={"name": "  Thesis  "}, headers=connected["h"]).json()["name"] == "Thesis"
+    assert client.patch(url, json={"name": "   "}, headers=connected["h"]).status_code == 422
+    assert client.patch(url, json={"name": "x"}, headers=login(make_user("b@x.com"))).status_code == 404
+%%page /workspaces | 2 | Rename
+%%js
+click('Rename'); await type('[aria-label="Workspace name"]', 'My thesis'); click('Save name'); await until(() => document.querySelector('.ws-item b').textContent === 'My thesis' && document.querySelector('h2').textContent === 'My thesis'); return true
+%%say
+Results in Drive are saved under "TensorGrid results / workspace name". After renaming, new results go to a new folder. Old results stay where they are and still work, because the database saves the Drive id of each file.
+
+%%recipe f6-description | Add a description to a workspace (new column)
+%%feature F6
+%%layers Database API Backend Frontend
+%%ask new field; description; note; comment; text box; workspace details; add column
+%%what
+The pattern for every new workspace field: database, schema, endpoint, form and page.
+%%file backend/models.py
+%%step Add the column
+%%find
+    drive_folder_path = Column(String(500), nullable=True)      # "My Drive / research / resnet"
+%%after
+    description = Column(String(300), nullable=True)
+%%run cd G:\Tensorgrid\backend ; python ..\JUNU-docs\templates\add_column.py workspaces description "VARCHAR(300)"
+%%step Add it to the existing table
+%%file backend/schemas.py
+%%step Accept it in the request
+%%find
+    folder_id: str = Field(min_length=1, max_length=128)
+%%after
+    description: str | None = Field(default=None, max_length=300)
+%%file backend/routers/drive_workspaces.py
+%%step Save it
+%%find
+                   drive_folder_path=path[:500])
+%%replace
+                   drive_folder_path=path[:500], description=(payload.description or "").strip() or None)
+%%step Send it to the page
+%%find
+        "drive_folder_path": ws.drive_folder_path,
+%%after
+        "description": ws.description,
+%%file frontend/src/features/drive/FolderPicker.jsx
+%%step Remember the text
+%%find
+  const [name, setName] = useState('')
+%%after
+  const [description, setDescription] = useState('')
+%%step Send it
+%%find
+body: { folder_id: here.id, name: name.trim() || null } }))
+%%replace
+body: { folder_id: here.id, name: name.trim() || null, description } }))
+%%step Draw the box
+%%find
+        <div className="actions">
+%%before
+        <div className="field" style={{ marginTop: 14, marginBottom: 0 }}>
+          <label htmlFor="ws-description">Description (optional)</label>
+          <textarea id="ws-description" className="input" rows="2" maxLength={300} value={description}
+            onChange={(e) => setDescription(e.target.value)} />
+        </div>
+%%file frontend/src/features/drive/Workspaces.jsx
+%%step Show it
+%%find
+            <div className="path muted" style={{ marginTop: 4 }}>{ws.drive_folder_path}</div>
+%%after
+            {ws.description && <p style={{ margin: '6px 0 0' }}>{ws.description}</p>}
+%%test
+def test_it(client, connected):
+    r = client.post("/workspaces", json={"folder_id": "proj", "description": "  CIFAR tests "}, headers=connected["h"])
+    assert r.status_code == 201 and r.json()["description"] == "CIFAR tests"
+    assert client.get("/workspaces", headers=connected["h"]).json()[0]["description"] == "CIFAR tests"
+    assert client.post("/workspaces", json={"folder_id": "data", "description": "x" * 301}, headers=connected["h"]).status_code == 422
+%%page /workspaces | 2 | resnet-finetune
+%%js
+const row = () => [...document.querySelectorAll('.folder-row')].find((b) => b.textContent.includes('empty-project')); click('+ Add workspace'); await until(row); row().click(); await until(() => document.querySelector('#ws-name')?.value === 'empty-project'); await type('#ws-description', 'Only a test'); click('Use this folder'); await until(() => text().includes('empty-project added.') && text().includes('Only a test')); return true
+
+%%recipe f6-limit | Limit the number of workspaces per user
+%%feature F6
+%%layers Backend API
+%%ask maximum workspaces; limit 5; too many workspaces; quota; business rule
+%%what
+A user can have at most 5 workspaces.
+%%file backend/routers/drive_workspaces.py
+%%step Write the number
+%%find
+REDIRECT_PATH = "/drive/callback"
+%%after
+MAX_WORKSPACES = 5
+%%step Check it before Google is called
+%%find
+    if payload.folder_id == "root":
+%%before
+    if db.query(Workspace).filter(Workspace.user_id == user.id).count() >= MAX_WORKSPACES:
+        raise HTTPException(status_code=409, detail=f"You can have at most {MAX_WORKSPACES} workspaces. Remove one first.")
+%%test
+def test_it(client, db, connected):
+    add = lambda: client.post("/workspaces", json={"folder_id": "proj"}, headers=connected["h"])
+    db.add_all([Workspace(user_id=connected["id"], name=str(i), drive_folder_id=f"f{i}") for i in range(5)])
+    db.commit()
+    assert add().status_code == 409 and "at most 5" in add().json()["detail"]
+    db.delete(db.query(Workspace).first())
+    db.commit()
+    assert add().status_code == 201
+%%check
+Set `MAX_WORKSPACES = 1` for a moment and press "+ Add workspace". The popup shows the message.
+
+%%recipe f6-preview | Show the content of a file (preview)
+%%feature F6
+%%layers API Backend Frontend
+%%ask preview file; view code; open file; read script; show content; file viewer
+%%what
+A click on a file name opens its text in a popup. Only text files up to 200 KB from this workspace are shown.
+%%file backend/routers/drive_workspaces.py
+%%step Add the endpoint
+%%find
+@router.delete("/workspaces/{workspace_id}", summary="Stop using a folder as a workspace (Drive is untouched)")
+%%before
+PREVIEW_BYTES = 200_000
+
+
+@router.get("/workspaces/{workspace_id}/files/{file_id}/preview", summary="Text of one workspace file")
+def preview_file(workspace_id: int, file_id: str, db: Session = Depends(get_db),
+                 user: User = Depends(get_current_user)):
+    ws = _workspace(db, user, workspace_id)
+    conn = _require_connection(db, user)
+    with _drive_errors(db, conn):
+        client = drive.Drive(conn)
+        # Only files inside this folder. Otherwise an id could open any file in the user's Drive.
+        item = next((f for f in client.walk(ws.drive_folder_id)[0] if f["id"] == file_id), None)
+        if item is None or not item["copyable"]:
+            raise HTTPException(status_code=404, detail="That file is not in this workspace.")
+        if item["size"] > PREVIEW_BYTES:
+            raise HTTPException(status_code=413, detail="Only files up to 200 KB can be previewed.")
+        data = b"".join(client.download(file_id).iter_content(64 * 1024))
+    try:
+        return {"path": item["path"], "text": data.decode("utf-8")}
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=422, detail="This is not a text file.")
+
+
+%%file frontend/src/features/drive/Workspaces.jsx
+%%step Load the text after a click
+%%find
+  const isConfig = (f) => ws.config_types.includes(ext(f.path))
+%%after
+  const [preview, setPreview] = useState(null)
+  const open = async (f) => {
+    try { setPreview(await api(`/workspaces/${ws.id}/files/${f.id}/preview`)) } catch (e) { setPreview({ path: f.path, text: e.message }) }
+  }
+%%step Make the file name a button
+%%find
+                      <span className="path">{f.path}</span>
+                      {script &&
+%%replace
+                      <button type="button" className="btn-link path" onClick={() => open(f)}>{f.path}</button>
+                      {script &&
+%%step Draw the popup
+%%find
+    <div className="panel" style={{ marginBottom: 16 }}>
+      <div className="panel-head"><h3>Files</h3>
+%%replace
+    <div className="panel" style={{ marginBottom: 16 }}>
+      {preview && (
+        <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && setPreview(null)}>
+          <div className="modal modal-lg" role="dialog" aria-modal="true" aria-label={preview.path}>
+            <h3>{preview.path}</h3>
+            <pre style={{ maxHeight: 400, overflow: 'auto', fontSize: 13 }}>{preview.text}</pre>
+            <div className="actions"><button className="btn btn-primary" onClick={() => setPreview(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
+      <div className="panel-head"><h3>Files</h3>
+%%test
+def test_it(client, make_user, login, connected, workspace):
+    url = f"/workspaces/{workspace['id']}/files/"
+    get = lambda fid, h=connected["h"]: client.get(url + fid + "/preview", headers=h)
+    assert get("train").json() == {"path": "train.py", "text": "print('training')\n"}
+    assert get("csv").json()["path"] == "data/train.csv"
+    assert get("doc").status_code == get("research").status_code == 404
+    FakeDrive.items["cfg"]["data"] = b"\xff\xfe"
+    assert get("cfg").status_code == 422
+    assert get("train", login(make_user("b@x.com"))).status_code == 404
+%%page /workspaces | 2 | config.yaml
+%%js
+click('config.yaml'); await until(() => document.querySelector('.modal pre')?.textContent.includes('batch_size: 64')); click('Close'); await until(() => !document.querySelector('.modal')); return true
+%%say
+React shows the text with `{preview.text}`, which never runs HTML or scripts from the file. The browser never gets a Google token, because the server reads the file.
+
+%%recipe f6-results-filter | Show only checkpoints or only outputs
+%%feature F6
+%%layers Frontend
+%%ask filter results; only checkpoints; only outputs; tabs; results filter; hide empty jobs
+%%what
+Three buttons above the saved files: All, Checkpoints, Outputs.
+%%file frontend/src/features/drive/Workspaces.jsx
+%%step Remember the choice and filter
+%%find
+  const [busyId, setBusyId] = useState(null)
+%%after
+  const [kind, setKind] = useState('')
+  const shown = (data || []).map((row) => ({ ...row, files: row.files.filter((f) => !kind || f.kind === kind) }))
+    .filter((row) => !kind || row.files.length > 0)
+%%step Draw the buttons
+%%find
+      {loading && !data && <Loading />}
+      {data && data.length === 0 && (
+%%replace
+      <div className="filterbar" style={{ padding: '12px 18px 0' }}>
+        {[['', 'All'], ['checkpoint', 'Checkpoints'], ['output', 'Outputs']].map(([value, label]) => (
+          <button key={label} type="button" className={`chip sm${kind === value ? ' on' : ''}`} aria-pressed={kind === value}
+            onClick={() => setKind(value)}>{label}</button>
+        ))}
+      </div>
+      {loading && !data && <Loading />}
+      {data && data.length === 0 && (
+%%step Show the filtered list
+%%find
+      {data?.map(({ job, files }) => (
+%%replace
+      {shown.map(({ job, files }) => (
+%%page /workspaces | 2 | Checkpoints ; Outputs
+%%js
+await until(() => document.querySelector('.result-file')); click('Checkpoints'); await until(() => { const b = [...document.querySelectorAll('.result-file .badge')]; return b.length && b.every((x) => x.textContent === 'checkpoint') }); return true
+
+%%recipe f6-zip | Download all results of a job as one ZIP
+%%feature F6
+%%layers API Backend Frontend
+%%ask download all; zip; export results; download checkpoints together; archive; one file
+%%what
+A button beside each job. The server reads the files from Drive and packs them into one ZIP.
+%%file backend/routers/drive_workspaces.py
+%%step Import the ZIP tools
+%%find
+from tempfile import SpooledTemporaryFile
+%%after
+from zipfile import ZIP_STORED, ZipFile
+%%step Add the endpoint
+%%find
+@router.get("/workspaces/results/{output_id}/download", summary="Download one checkpoint / output file")
+%%before
+MAX_ZIP_BYTES = 500 * 1024 * 1024
+
+
+@router.get("/workspaces/jobs/{job_id}/results.zip", summary="Download everything one of my jobs saved")
+def download_all(job_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    job = db.get(Job, job_id)
+    outputs = db.query(JobOutput).filter_by(job_id=job_id).order_by(JobOutput.path).all()
+    if job is None or job.user_id != user.id or not outputs:
+        raise HTTPException(status_code=404, detail="This job has no saved files.")
+    if sum(o.size_bytes for o in outputs) > MAX_ZIP_BYTES:
+        raise HTTPException(status_code=413, detail="These files are larger than 500 MB. Download them one by one.")
+    conn = _require_connection(db, user)
+    target = SpooledTemporaryFile(max_size=8 * 1024 * 1024)      # larger archives go to the disk, not to memory
+    with _drive_errors(db, conn), ZipFile(target, "w", ZIP_STORED) as bundle:
+        client = drive.Drive(conn)
+        for o in outputs:
+            with bundle.open(o.path, "w", force_zip64=True) as item:
+                for part in client.download(o.drive_file_id).iter_content(64 * 1024):
+                    item.write(part)
+    target.seek(0)
+    return StreamingResponse(iter(lambda: target.read(64 * 1024), b""), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="job-{job.id}.zip"'})
+
+
+%%file frontend/src/features/drive/Workspaces.jsx
+%%step Add the click function
+%%find
+  const [busyId, setBusyId] = useState(null)
+%%after
+  const downloadAll = async (job) => {
+    setBusyId('job' + job.id)
+    try {
+      const url = URL.createObjectURL(await api(`/workspaces/jobs/${job.id}/results.zip`, { download: true }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `job-${job.id}.zip`
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 2000)
+    } catch (e) { onError(e.message) } finally { setBusyId(null) }
+  }
+%%step Add the button
+%%find
+              <StatusBadge status={job.status} />
+            </span>
+%%replace
+              {files.length > 1 && <button className="btn btn-outline btn-sm" disabled={busyId === 'job' + job.id}
+                onClick={() => downloadAll(job)}>{busyId === 'job' + job.id ? 'Packing…' : 'Download all'}</button>}
+              <StatusBadge status={job.status} />
+            </span>
+%%test
+def test_it(client, db, make_user, login, connected, running_job):
+    import io, zipfile
+    url = f"/workspaces/jobs/{running_job['id']}/results.zip"
+    assert client.get(url, headers=connected["h"]).status_code == 404
+    for path, fid in (("outputs/a.txt", "train"), ("checkpoints/b.pt", "cfg")):
+        db.add(JobOutput(job_id=running_job["id"], kind="output", path=path, drive_file_id=fid, size_bytes=10))
+    db.commit()
+    r = client.get(url, headers=connected["h"])
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        assert z.testzip() is None and z.read("outputs/a.txt") == b"print('training')\n"
+        assert sorted(z.namelist()) == ["checkpoints/b.pt", "outputs/a.txt"]
+    assert client.get(url, headers=login(make_user("b@x.com"))).status_code == 404
+%%page /workspaces | 2 | Download all
+%%js
+let saved = null; URL.createObjectURL = (b) => { saved = b; return 'blob:x' }; HTMLAnchorElement.prototype.click = () => {}; await until(() => text().includes('Download all')); click('Download all'); await until(() => saved); return saved.type === 'application/zip' && saved.size > 100
+%%say
+`ZIP_STORED` does not compress, because model files hardly get smaller. `SpooledTemporaryFile` keeps small archives in memory and moves larger ones to the disk, so one large job cannot fill the server's memory.
+
+%%recipe f6-ignore | Do not copy some folders to the host
+%%feature F6
+%%layers Backend
+%%ask ignore files; skip git folder; exclude; gitignore; do not copy; pycache; hidden files; exclude large files
+%%what
+Folders such as `.git`, `__pycache__` and `node_modules` are not needed for training. The page shows them as "Not copied", and the worker does not get them.
+%%file backend/drive.py
+%%step Write the list
+%%find
+MAX_FILES = 1000
+%%before
+IGNORED_FOLDERS = {".git", "__pycache__", "node_modules", ".venv", ".idea"}
+%%step Use it when the files are listed
+%%find
+                              "copyable": not item["mimeType"].startswith(GOOGLE_APPS)})
+%%replace
+                              "copyable": not item["mimeType"].startswith(GOOGLE_APPS)
+                              and not IGNORED_FOLDERS & set(path.split("/")[:-1])})
+%%test
+def test_it(client, connected, running_job):
+    FakeDrive.items["git"] = {"id": "git", "name": ".git", "mimeType": FOLDER, "parents": ["proj"]}
+    FakeDrive.items["head"] = {"id": "head", "name": "HEAD", "mimeType": "text/plain", "parents": ["git"], "data": b"x", "size": "1"}
+    r = client.get(f"/agent/jobs/{running_job['id']}/files", headers=running_job["key"]).json()
+    assert ".git/HEAD" in r["skipped"] and "data/train.csv" in [f["path"] for f in r["files"]]
+    assert all(not f["path"].startswith(".git") for f in r["files"])
+%%check
+Practice data has no such folder. Add `"data"` to the list for a moment and open Workspaces: `data/train.csv` gets the label "Not copied".
+%%tip
+Skip large files: add `and int(item.get("size") or 0) <= 1024**3` to the same expression.
+%%say
+One place decides what is copyable. The page, the job check and the worker all read this value, so they always agree.

@@ -31,3 +31,5 @@ dist/
 
 docs/*
 !docs/administration.md
+
+.claude
