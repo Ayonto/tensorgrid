@@ -1,0 +1,929 @@
+%%recipe f8-summary | Show job counts (running, completed, failed)
+%%feature F8
+%%layers API Backend Frontend
+%%ask job statistics; count jobs by status; dashboard; success rate; total training hours; group by
+%%what
+Number cards above the job table: total, running, completed, failed and hours trained.
+%%file backend/routers/jobs.py
+%%step Import func for COUNT and SUM
+%%find
+from sqlalchemy import and_
+%%replace
+from sqlalchemy import and_, func
+%%step Add the endpoint (it must be above /{job_id})
+%%find
+@router.get("/rentals", summary="My active, unexpired rentals and their worker availability")
+%%before
+@router.get("/summary", summary="My job totals")
+def job_summary(db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    counts = dict(db.query(Job.status, func.count(Job.id)).filter(Job.user_id == user.id).group_by(Job.status).all())
+    seconds = db.query(func.sum(Job.duration_seconds)).filter(Job.user_id == user.id).scalar() or 0
+    return {"total": sum(counts.values()), "by_status": counts, "hours": round(float(seconds) / 3600, 1)}
+
+
+%%file frontend/src/features/jobs/MyJobs.jsx
+%%step Load the numbers
+%%find
+  const [query, setQuery] = useState('')
+%%before
+  const { data: sum } = useFetch('/jobs/summary')
+%%step Draw the cards
+%%find
+      <div className="filterbar jobs-filters" aria-label="Filter by status">
+%%before
+      {sum && (
+        <div className="grid cols-4" style={{ marginBottom: 18 }}>
+          <div className="kpi"><div className="label">All jobs</div><div className="val">{sum.total}</div></div>
+          <div className="kpi"><div className="label">Completed</div><div className="val">{sum.by_status.completed || 0}</div></div>
+          <div className="kpi"><div className="label">Failed</div><div className="val">{sum.by_status.failed || 0}</div></div>
+          <div className="kpi"><div className="label">Hours trained</div><div className="val">{sum.hours}</div></div>
+        </div>
+      )}
+%%test
+def test_it(client, db, project):
+    owner, other, _, rental, spec = project
+    for _ in range(2):
+        client.post("/jobs", headers=owner, json={**spec, "as_draft": True})
+    client.post("/jobs", headers=owner, json=spec)
+    got = client.get("/jobs/summary", headers=owner).json()
+    assert got == {"total": 3, "by_status": {"draft": 2, "queued": 1}, "hours": 0}
+    assert client.get("/jobs/summary", headers=other).json()["total"] == 0
+%%page /jobs | 2 | Hours trained ; All jobs
+%%say
+`GROUP BY status` with `COUNT(id)` gives one row per status, so the whole table is not loaded.
+
+%%recipe f8-sort-date | Sort jobs and filter them by date
+%%feature F8
+%%layers Frontend
+%%ask sort jobs; sort by name; filter by date; date picker; from date; order by duration
+%%what
+A sort dropdown and a "from date" box for My Jobs. Frontend only.
+%%file frontend/src/features/jobs/MyJobs.jsx
+%%step Remember the choices
+%%find
+  const [filter, setFilter] = useState('all')
+%%after
+  const [sort, setSort] = useState('newest')
+  const [from, setFrom] = useState('')
+%%step Filter and sort the list
+%%find
+    && [j.name, j.node_gpu_model, String(j.id)].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())))
+%%after
+    .filter((j) => !from || toDate(j.created_at) >= new Date(`${from}T00:00`))
+    .sort((a, b) => (sort === 'name' ? a.name.localeCompare(b.name)
+      : sort === 'longest' ? b.duration_seconds - a.duration_seconds
+        : sort === 'oldest' ? a.id - b.id : b.id - a.id))
+%%step Draw the controls
+%%find
+      <div className="filterbar jobs-filters" aria-label="Filter by status">
+%%before
+      <div className="filterbar" style={{ marginBottom: 12 }}>
+        <select className="select" style={{ width: 'auto' }} value={sort} aria-label="Sort jobs" onChange={(e) => setSort(e.target.value)}>
+          <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+          <option value="name">Name A–Z</option><option value="longest">Longest first</option>
+        </select>
+        <label className="muted">Created from <input className="input" style={{ width: 'auto' }} type="date" value={from}
+          aria-label="Created from" onChange={(e) => setFrom(e.target.value)} /></label>
+      </div>
+%%page /jobs | 2 | Created from
+%%js
+await pick('[aria-label="Sort jobs"]', 'name'); await until(() => document.querySelector('tbody .t-main').textContent === 'bert-classifier'); await type('[aria-label="Created from"]', '2099-01-01'); await until(() => text().includes('No matching jobs')); return true
+%%check
+Choose "Name A–Z", then pick a future date. The list becomes empty.
+
+%%recipe f8-columns | Add a column to the My Jobs table
+%%feature F8
+%%layers Frontend
+%%ask add table column; show python version in table; show cost; show created date; new column
+%%what
+Shows the Python version of each job. Every table needs two changes: one heading and one cell in the same position.
+%%file frontend/src/features/jobs/MyJobs.jsx
+%%step Add the heading
+%%find
+            <thead><tr><th>Job</th><th>Node</th>
+%%replace
+            <thead><tr><th>Job</th><th>Node</th><th>Python</th>
+%%step Add the cell
+%%find
+                  <td className="muted" data-label="Node">{job.node_gpu_model || '—'}</td>
+%%after
+                  <td className="num" data-label="Python">{job.python_version || '—'}</td>
+%%page /jobs | 2 | Python ; 3.11
+%%tip
+Fields you can show: `id, rental_id, entry_command, arguments, python_version, dependency_file, output_dir, checkpoint_dir, status, duration_seconds, created_at, started_at, finished_at, exit_code, message`. For dates use `{dateTime(job.created_at)}`.
+`billed_cost` is always 0, because billing belongs to the rental, not to the job.
+
+%%recipe f8-csv | Export a table to CSV (Excel)
+%%feature F8
+%%layers Frontend
+%%ask export CSV; download excel; export jobs; download report; export nodes
+%%what
+A reusable helper plus a button that downloads the jobs you currently see.
+%%file frontend/src/core/csv.js
+%%step Create this new file
+%%new
+// Download a list of objects as a CSV file that Excel can open.
+export function downloadCsv(filename, rows) {
+  if (!rows.length) return
+  const clean = (v) => {
+    let s = v == null ? '' : String(v)
+    if (/^[=+\-@]/.test(s)) s = `'${s}`          // Excel must not run text as a formula
+    return `"${s.replace(/"/g, '""')}"`
+  }
+  const head = Object.keys(rows[0])
+  const lines = [head, ...rows.map((r) => head.map((k) => r[k]))].map((line) => line.map(clean).join(','))
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }))
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
+%%file frontend/src/features/jobs/MyJobs.jsx
+%%step Import it
+%%find
+import { useFetch } from '../../core/useFetch'
+%%after
+import { downloadCsv } from '../../core/csv'
+%%step Add the button
+%%find
+          <Link className="btn btn-outline" to="/jobs/queue">Job queue</Link>
+%%before
+          <button className="btn btn-outline" disabled={!visible.length} onClick={() => downloadCsv('my-jobs.csv',
+            visible.map((j) => ({ id: j.id, name: j.name, gpu: j.node_gpu_model, status: j.status, seconds: j.duration_seconds, finished: j.finished_at })))}>Export CSV</button>
+%%page /jobs | 2 | Export CSV
+%%js
+let saved; URL.createObjectURL = (b) => { saved = b; return 'blob:x' }; await until(() => text().includes('bert-classifier')); click('Export CSV'); const csv = await saved.text(); return csv.includes('"name"') && csv.includes('"bert-classifier"')
+%%tip
+For My Nodes, import the same helper in MyNodes.jsx and call it with `list.map((n) => ({ gpu: n.gpu_model, vram: n.vram_gb, rate: n.hourly_rate, status: n.status }))`. Never export `agent_api_key`.
+
+%%recipe f8-rename | Rename a job (PATCH endpoint and button)
+%%feature F8
+%%layers API Backend Frontend
+%%ask edit job; rename; update job name; patch endpoint; edit button; update operation
+%%what
+A Rename button on the job page. This is the example for any "edit one value" task.
+%%file backend/schemas.py
+%%step Describe and check the input
+%%find
+class JobOut(BaseModel):
+%%before
+class JobRename(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=120)
+
+
+%%file backend/routers/jobs.py
+%%step Import it
+%%find
+from schemas import JobCreate, JobOut, QueueOrder, QueueSettings
+%%replace
+from schemas import JobCreate, JobOut, JobRename, QueueOrder, QueueSettings
+%%step Add the endpoint
+%%find
+@router.get("/{job_id}/studio", tags=["F9 · Training Studio"], summary="Rental, telemetry and saved files for my job")
+%%before
+@router.patch("/{job_id}", response_model=JobOut, summary="Rename my job")
+def rename_job(job_id: int, payload: JobRename, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    job = _owned(db, user, job_id, lock=True)
+    job.name = payload.name
+    db.commit()
+    return get_job(job.id, db, user)
+
+
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Add the click function
+%%find
+  const results = <Results files={files} job={job} live={live} />
+%%before
+  const rename = async () => {
+    const name = window.prompt('New job name', job.name)
+    if (!name?.trim() || name === job.name) return
+    setProblem(null)
+    try {
+      await api('/jobs/' + id, { method: 'PATCH', body: { name } })
+      setNotice('Job renamed.')
+      reload()
+    } catch (e) {
+      setProblem(e.message)
+    }
+  }
+
+%%step Add the button
+%%find
+          {rental && (live || draft || job.status === 'interrupted') &&
+%%before
+          <button className="btn btn-ghost" onClick={rename}>Rename</button>
+%%test
+def test_it(client, project):
+    owner, other, _, _, spec = project
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    assert client.patch(f"/jobs/{jid}", json={"name": " New "}, headers=owner).json()["name"] == "New"
+    assert client.patch(f"/jobs/{jid}", json={"name": "  "}, headers=owner).status_code == 422
+    assert client.patch(f"/jobs/{jid}", json={"name": "X"}, headers=other).status_code == 404
+%%page /jobs/1 | 2 | Rename
+%%js
+window.prompt = () => 'renamed-job'; click('Rename'); await until(() => text().includes('renamed-job') && text().includes('Job renamed')); return true
+%%say
+PATCH changes part of a record, PUT replaces it. `_owned()` makes sure that the job belongs to the signed-in user. Otherwise it answers 404, so nobody can learn which job ids exist.
+
+%%recipe f8-rerun | Copy a finished job into a new draft (Run again)
+%%feature F8
+%%layers API Backend Frontend
+%%ask duplicate job; clone; run again; retry failed job; copy; rerun
+%%what
+Creates a draft with the same settings. The user then reviews and launches it.
+%%file backend/routers/jobs.py
+%%step Add the endpoint
+%%find
+@router.post("/{job_id}/stop", response_model=JobOut, summary="Cancel a queued job or request worker shutdown")
+%%before
+@router.post("/{job_id}/copy", response_model=JobOut, status_code=201, summary="Copy a finished job into a new draft")
+def copy_job(job_id: int, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    source = _owned(db, user, job_id)
+    if source.status in ("draft", "queued", "running"):
+        raise HTTPException(409, "Only a finished job can be copied.")
+    fields = ("rental_id", "workspace_drive_folder", "entry_command", "arguments", "python_version",
+              "dependency_file", "output_dir", "checkpoint_dir")
+    # Prefer a rental that is still running. An ended rental cannot launch anything.
+    rentals = job_rentals(db, user)["rentals"]
+    job = Job(**{f: getattr(source, f) for f in fields}, user_id=user.id, status="draft",
+              name=source.name[:112] + " (copy)")
+    if rentals and source.rental_id not in [r["id"] for r in rentals]:
+        job.rental_id = rentals[0]["id"]
+    db.add(job)
+    db.commit()
+    return get_job(job.id, db, user)
+
+
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Add the click function
+%%find
+  const results = <Results files={files} job={job} live={live} />
+%%before
+  const copyJob = async () => {
+    setProblem(null)
+    try {
+      const copy = await api('/jobs/' + id + '/copy', { method: 'POST' })
+      navigate('/jobs/' + copy.id)
+    } catch (e) {
+      setProblem(e.message)
+    }
+  }
+
+%%step Add the button
+%%find
+          {rental && (live || draft || job.status === 'interrupted') &&
+%%before
+          {!live && !draft && <button className="btn btn-primary" onClick={copyJob}>Run again</button>}
+%%test
+def test_it(client, db, project):
+    owner, other, _, _, spec = project
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    assert client.post(f"/jobs/{jid}/copy", headers=owner).status_code == 409
+    client.post(f"/jobs/{jid}/stop", headers=owner)
+    copy = client.post(f"/jobs/{jid}/copy", headers=owner).json()
+    assert copy["status"] == "draft" and copy["name"] == "Regression (copy)" and copy["id"] != jid
+    assert client.post(f"/jobs/{copy['id']}/launch", headers=owner).json()["status"] == "queued"
+    assert client.post(f"/jobs/{jid}/copy", headers=other).status_code == 404
+%%page /jobs/2 | 2 | Run again
+%%js
+click('Run again'); await until(() => text().includes('gan-experiment (copy)') && text().includes('Launch job')); return true
+
+%%recipe f8-delete-finished | Allow deleting finished jobs from the history
+%%feature F8
+%%layers API Backend Frontend
+%%ask delete job; remove from history; delete completed job; delete failed job; foreign key; cascade delete
+%%what
+Now only drafts and queued jobs can be deleted. This also allows finished ones, and first deletes the rows that point to the job.
+%%file backend/routers/jobs.py
+%%step Import the extra tables
+%%find
+from models import JobOutput, JobRecovery, Job, JobLog, JobRun, Node, QueueEntry, Rental, User, Workspace
+%%replace
+from models import (JobOutput, JobRecovery, Job, JobLog, JobRun, Node, QueueEntry, Rental, RentalQueue, User,
+                    Workspace, WorkspaceViolation)
+%%step Delete the connected rows first, then the job
+%%find
+    if not db.query(Job).filter(Job.id == job_id, Job.status.in_(("draft", "queued"))).delete():
+        raise HTTPException(409, "Only draft or queued jobs can be deleted.")
+    db.query(QueueEntry).filter_by(job_id=job_id).delete()
+%%replace
+    job = db.get(Job, job_id)
+    if job.status == "running":
+        raise HTTPException(409, "Stop this job before deleting it.")
+    if db.get(JobRecovery, job_id):
+        raise HTTPException(409, "This job was recovered by a replacement job, so its history is kept.")
+    for table in (QueueEntry, JobLog, JobRun, JobOutput):
+        db.query(table).filter_by(job_id=job_id).delete()
+    db.query(WorkspaceViolation).filter_by(job_id=job_id).update({WorkspaceViolation.job_id: None})
+    db.query(RentalQueue).filter_by(paused_by_job_id=job_id).update({RentalQueue.paused_by_job_id: None})
+    db.query(Job).filter_by(id=job_id).delete()
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Add the button
+%%find
+          {rental && (live || draft || job.status === 'interrupted') &&
+%%before
+          {!live && !draft && <button className="btn btn-danger" disabled={busy} onClick={() => setAction('delete')}>Delete job</button>}
+%%step Correct the text in the popup
+%%find
+  const confirmLabel = action === 'delete' ? 'Delete draft' :
+%%replace
+  const confirmLabel = action === 'delete' ? 'Delete job' :
+%%find
+        <p>{draft ? 'This removes the saved run specification.' : action === 'remove'
+%%step Explain what is deleted
+%%replace
+        <p>{action === 'delete' ? 'This permanently removes this job and its log. Files in Google Drive stay.' : action === 'remove'
+%%test
+def test_it(client, db, project):
+    owner, _, agent, _, spec = project
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    assert client.get(NEXT, headers=agent).json()["job"]["id"] == jid
+    client.post(f"/agent/jobs/{jid}/logs", headers=agent, json={"sequence": 1, "stream": "stdout", "content": "x"})
+    assert client.delete(f"/jobs/{jid}", headers=owner).status_code == 409
+    client.post(f"/agent/jobs/{jid}/finish", headers=agent, json={"status": "failed", "exit_code": 1})
+    assert client.delete(f"/jobs/{jid}", headers=owner).status_code == 200
+    assert client.get(f"/jobs/{jid}", headers=owner).status_code == 404 and not db.query(Job).count()
+%%page /jobs/2 | 2 | Delete job
+%%js
+click('Delete job'); await until(() => document.querySelector('.modal')); document.querySelector('.modal .btn-danger').click(); await until(() => location.pathname === '/jobs' && text().includes('My Jobs') && !text().includes('gan-experiment')); return true
+%%say
+Logs, runs and outputs have a foreign key to the job. The database refuses to delete a job while those rows exist, so they must be deleted first (children before parent).
+
+%%recipe f8-delete-drafts | Delete all drafts with one button
+%%feature F8
+%%layers API Backend Frontend
+%%ask bulk delete; clear drafts; delete all; remove many
+%%what
+One button that removes every saved draft of the signed-in user.
+%%file backend/routers/jobs.py
+%%step Add the endpoint (it must be above DELETE /{job_id})
+%%find
+@router.get("/rentals", summary="My active, unexpired rentals and their worker availability")
+%%before
+@router.delete("/drafts", summary="Delete all my drafts")
+def delete_drafts(db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    deleted = db.query(Job).filter_by(user_id=user.id, status="draft").delete()
+    db.commit()
+    return {"deleted": deleted}
+
+
+%%file frontend/src/features/jobs/MyJobs.jsx
+%%step Import the API helper
+%%find
+import { dateTime, toDate } from '../../core/format'
+%%before
+import { api } from '../../core/api'
+%%step Add the click function
+%%find
+  const visible = jobs.filter(
+%%before
+  const drafts = jobs.filter((j) => j.status === 'draft').length
+  const deleteDrafts = async () => {
+    if (!window.confirm(`Delete ${drafts} draft(s)?`)) return
+    try { await api('/jobs/drafts', { method: 'DELETE' }) } catch (e) { window.alert(e.message) }
+    reload()
+  }
+%%step Add the button
+%%find
+          <Link className="btn btn-outline" to="/jobs/queue">Job queue</Link>
+%%before
+          {drafts > 0 && <button className="btn btn-danger" onClick={deleteDrafts}>Delete drafts ({drafts})</button>}
+%%test
+def test_it(client, db, project):
+    owner, other, _, _, spec = project
+    for draft in (True, True, False):
+        client.post("/jobs", headers=owner, json={**spec, "as_draft": draft})
+    assert client.delete("/jobs/drafts", headers=other).json() == {"deleted": 0}
+    assert client.delete("/jobs/drafts", headers=owner).json() == {"deleted": 2}
+    assert [j["status"] for j in client.get("/jobs", headers=owner).json()] == ["queued"]
+%%page /jobs | 2 | Delete drafts (1)
+%%js
+window.confirm = () => true; click('Delete drafts (1)'); await until(() => !text().includes('draft-llama-lora')); return true
+
+%%recipe f8-notes | Add a private note to a job (new table)
+%%feature F8
+%%layers Database API Backend Frontend
+%%ask job note; comment on job; description; tags; text area; one to one table; save text
+%%what
+A text box on the job page, saved in its own table.
+%%file backend/models.py
+%%step Create the table
+%%find
+class RentalQueue(Base):
+%%before
+class JobNote(Base):
+    __tablename__ = "job_notes"
+
+    job_id = Column(Integer, ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    text = Column(String(1000), nullable=False, default="")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+%%file backend/schemas.py
+%%step Describe the input
+%%find
+class JobOut(BaseModel):
+%%before
+class JobNoteIn(BaseModel):
+    text: str = Field(max_length=1000)
+
+
+%%file backend/routers/jobs.py
+%%step Import both
+%%find
+from models import JobOutput, JobRecovery, Job, JobLog, JobRun, Node, QueueEntry, Rental, User, Workspace
+%%replace
+from models import JobNote, JobOutput, JobRecovery, Job, JobLog, JobRun, Node, QueueEntry, Rental, User, Workspace
+%%find
+from schemas import JobCreate, JobOut, QueueOrder, QueueSettings
+%%step Import the schema
+%%replace
+from schemas import JobCreate, JobNoteIn, JobOut, QueueOrder, QueueSettings
+%%step Add the endpoints
+%%find
+@router.get("/{job_id}/studio", tags=["F9 · Training Studio"], summary="Rental, telemetry and saved files for my job")
+%%before
+@router.get("/{job_id}/note", summary="Read my note")
+def get_note(job_id: int, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    _owned(db, user, job_id)
+    note = db.get(JobNote, job_id)
+    return {"text": note.text if note else "", "updated_at": note.updated_at if note else None}
+
+
+@router.put("/{job_id}/note", summary="Save my note")
+def save_note(job_id: int, payload: JobNoteIn, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    _owned(db, user, job_id)
+    note = db.get(JobNote, job_id) or JobNote(job_id=job_id)
+    note.text = payload.text.strip()
+    db.add(note)
+    db.commit()
+    return get_note(job_id, db, user)
+
+
+%%step Delete the note together with its job
+%%find
+    if not db.query(Job).filter(Job.id == job_id, Job.status.in_(("draft", "queued"))).delete():
+%%before
+    if db.get(Job, job_id).status in ("draft", "queued"):
+        db.query(JobNote).filter_by(job_id=job_id).delete()
+%%file frontend/src/features/jobs/JobNote.jsx
+%%step Create this new file
+%%new
+import { useEffect, useState } from 'react'
+import { api } from '../../core/api'
+import { timeAgo } from '../../core/format'
+import { Alert } from '../../core/ui'
+import { useFetch } from '../../core/useFetch'
+
+export default function JobNote({ id }) {
+  const { data, error, setData } = useFetch(`/jobs/${id}/note`)
+  const [text, setText] = useState('')
+  const [problem, setProblem] = useState(null)
+  useEffect(() => { if (data) setText(data.text) }, [data])      // fill the box when the note arrives
+
+  const save = async () => {
+    setProblem(null)
+    try {
+      setData(await api(`/jobs/${id}/note`, { method: 'PUT', body: { text } }))
+    } catch (e) {
+      setProblem(e.message)
+    }
+  }
+
+  return (
+    <section className="card stack" style={{ gap: 10 }}>
+      <div className="section-title" style={{ margin: 0 }}>My note</div>
+      <Alert>{error || problem}</Alert>
+      <textarea className="input" rows={3} maxLength={1000} aria-label="Job note" placeholder="What did you change in this run?"
+        value={text} onChange={(e) => setText(e.target.value)} />
+      <div className="between">
+        <small className="muted">{data?.updated_at ? `Saved ${timeAgo(data.updated_at)}` : 'Not saved yet'}</small>
+        <button className="btn btn-outline btn-sm" disabled={!data || text === data.text} onClick={save}>Save note</button>
+      </div>
+    </section>
+  )
+}
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Import it
+%%find
+import Terminal from './Terminal'
+%%after
+import JobNote from './JobNote'
+%%step Show it on the page
+%%find
+      {draft ? <RunSpec job={job} /> : <>
+%%before
+      <div style={{ marginBottom: 16 }}><JobNote id={id} /></div>
+%%test
+def test_it(client, project):
+    owner, other, _, _, spec = project
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    url = f"/jobs/{jid}/note"
+    assert client.get(url, headers=owner).json()["text"] == ""
+    assert client.put(url, json={"text": " lr 0.1 "}, headers=owner).json()["text"] == "lr 0.1"
+    assert client.put(url, json={"text": "x" * 1001}, headers=owner).status_code == 422
+    assert client.get(url, headers=other).status_code == 404
+    assert client.delete(f"/jobs/{jid}", headers=owner).status_code == 200
+%%page /jobs/1 | 2 | My note ; Not saved yet
+%%js
+await type('[aria-label="Job note"]', 'Lower learning rate'); click('Save note'); await until(() => text().includes('Saved Just now')); return true
+%%check
+Restart the backend, write a note, save and refresh.
+
+%%recipe f8-form-field | Add a field to the New job form (Description), new column
+%%feature F8
+%%layers Database API Backend Frontend
+%%ask add field to job form; job description; new input in job; project name; save extra job data
+%%what
+A description that is typed in the New job form and shown on the job page.
+%%file backend/models.py
+%%step Add the column to the model
+%%find
+    checkpoint_dir = Column(String(120), default="checkpoints")
+%%after
+    description = Column(String(300), nullable=True)
+%%run cd G:\Tensorgrid\backend ; python ..\SHA-docs\templates\add_column.py jobs description "VARCHAR(300)"
+%%step Add the column to the real table. Run this in a terminal.
+%%file backend/schemas.py
+%%step Accept it
+%%find
+    checkpoint_dir: str = Field(default="checkpoints", min_length=1, max_length=120)
+%%after
+    description: str | None = Field(default=None, max_length=300)
+%%step Return it
+%%find
+    checkpoint_dir: str | None = None
+%%after
+    description: str | None = None
+%%file backend/routers/jobs.py
+%%step Put it in the answer
+%%find
+        "checkpoint_dir": job.checkpoint_dir,
+%%after
+        "description": job.description,
+%%file frontend/src/features/jobs/NewJob.jsx
+%%step Starting value (the submit code already sends every value of spec)
+%%find
+    output_dir: 'outputs', checkpoint_dir: 'checkpoints', ...changes,
+%%before
+    description: '',
+%%step Draw the input
+%%find
+            <div className="field"><label htmlFor="arguments">Arguments (optional)</label>
+%%before
+            <div className="field"><label htmlFor="description">Description (optional)</label>
+              <input className="input" {...field('description')} maxLength={300} placeholder="What is this run for?" /></div>
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Show it on the job page
+%%find
+        <dt>Python</dt><dd>{job.python_version}</dd>
+%%before
+        <dt>Description</dt><dd>{job.description || 'None'}</dd>
+%%test
+def test_it(client, project):
+    owner, _, _, _, spec = project
+    job = client.post("/jobs", headers=owner, json={**spec, "description": "Baseline"}).json()
+    assert job["description"] == "Baseline"
+    assert client.post("/jobs", headers=owner, json=spec).json()["description"] is None
+    assert client.post("/jobs", headers=owner, json={**spec, "description": "x" * 301}).status_code == 422
+%%page /jobs/new?rental_id=1&workspace_id=1 | 2 | Description (optional)
+%%mock
+/workspaces/1 => {"id":1,"name":"resnet-finetune","drive_folder_id":"x","drive_folder_path":"My Drive / research","files":[{"path":"train.py","copyable":true},{"path":"requirements.txt","copyable":true}],"truncated":false,"script":{"path":"train.py"},"script_missing":false}
+%%js
+let sent; const old = window.fetch; window.fetch = (u, o) => { if (String(u).endsWith('/api/jobs') && o?.method === 'POST') { sent = JSON.parse(o.body); return new Promise(() => {}) } return old(u, o) }; await type('#description', 'hello'); document.querySelector('button[value="draft"]').click(); await until(() => sent); return sent.description === 'hello'
+%%say
+`Job(**payload.model_dump(...))` copies every schema field into the model, so a new field with the same name in both places is saved without changing `create_job`.
+
+%%recipe f8-max-runtime | Stop a job automatically after N minutes
+%%feature F8
+%%layers Database API Backend Frontend
+%%ask time limit; max runtime; auto stop; timeout; stop after minutes
+%%what
+An optional limit in the New job form. The worker asks the server for orders every few seconds, and the server tells it to stop when the time is over.
+%%file backend/models.py
+%%step Add the column to the model
+%%find
+    checkpoint_dir = Column(String(120), default="checkpoints")
+%%after
+    max_minutes = Column(Integer, nullable=True)
+%%run cd G:\Tensorgrid\backend ; python ..\SHA-docs\templates\add_column.py jobs max_minutes INTEGER
+%%step Add the column to the real table. Run this in a terminal.
+%%file backend/schemas.py
+%%step Accept it
+%%find
+    checkpoint_dir: str = Field(default="checkpoints", min_length=1, max_length=120)
+%%after
+    max_minutes: int | None = Field(default=None, ge=1, le=100_000)
+%%step Return it
+%%find
+    checkpoint_dir: str | None = None
+%%after
+    max_minutes: int | None = None
+%%file backend/routers/jobs.py
+%%step Put it in the answer
+%%find
+        "checkpoint_dir": job.checkpoint_dir,
+%%after
+        "max_minutes": job.max_minutes,
+%%file backend/routers/telemetry.py
+%%step Ask the worker to stop when the time is over
+%%find
+    if run.stop_requested:
+        action = "stopped"
+%%before
+    if job.max_minutes and now - job.started_at >= timedelta(minutes=job.max_minutes):
+        run.stop_requested = True
+%%file frontend/src/features/jobs/NewJob.jsx
+%%step Starting value
+%%find
+    output_dir: 'outputs', checkpoint_dir: 'checkpoints', ...changes,
+%%before
+    max_minutes: '',
+%%step Send a number or nothing
+%%find
+        ...spec, arguments: spec.arguments || null, dependency_file: spec.dependency_file || null, as_draft: draft,
+%%after
+        max_minutes: Number(spec.max_minutes) || null,
+%%step Draw the input
+%%find
+            <div className="field"><label htmlFor="arguments">Arguments (optional)</label>
+%%before
+            <div className="field"><label htmlFor="max_minutes">Stop after (minutes, optional)</label>
+              <input className="input" type="number" min="1" {...field('max_minutes')} placeholder="No limit" /></div>
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Show it on the job page
+%%find
+        <dt>Python</dt><dd>{job.python_version}</dd>
+%%before
+        <dt>Time limit</dt><dd>{job.max_minutes ? job.max_minutes + ' min' : 'None'}</dd>
+%%test
+def test_it(client, db, project):
+    owner, _, agent, _, spec = project
+    jid = client.post("/jobs", headers=owner, json={**spec, "max_minutes": 5}).json()["id"]
+    assert client.get(NEXT, headers=agent).json()["job"]["id"] == jid
+    url = f"/agent/jobs/{jid}/control"
+    assert client.post(url, headers=agent).json()["action"] is None
+    db.query(Job).filter_by(id=jid).update({Job.started_at: datetime.utcnow() - timedelta(minutes=5)})
+    db.commit()
+    assert client.post(url, headers=agent).json()["action"] == "stopped"
+%%page /jobs/new?rental_id=1&workspace_id=1 | 2 | Stop after (minutes, optional)
+%%mock
+/workspaces/1 => {"id":1,"name":"resnet-finetune","drive_folder_id":"x","drive_folder_path":"My Drive / research","files":[{"path":"train.py","copyable":true},{"path":"requirements.txt","copyable":true}],"truncated":false,"script":{"path":"train.py"},"script_missing":false}
+%%js
+let sent; const old = window.fetch; window.fetch = (u, o) => { if (String(u).endsWith('/api/jobs') && o?.method === 'POST') { sent = JSON.parse(o.body); return new Promise(() => {}) } return old(u, o) }; await type('#max_minutes', '30'); document.querySelector('button[value="draft"]').click(); await until(() => sent); return sent.max_minutes === 30
+%%say
+The server cannot stop a process on another computer directly. The worker calls `/agent/jobs/{id}/control` regularly, and the answer `"stopped"` makes it end the training and upload the results.
+
+%%recipe f8-unique-name | Do not allow two open jobs with the same name
+%%feature F8
+%%layers API Backend
+%%ask duplicate name; unique job name; prevent duplicate; already exists; 409 conflict
+%%what
+The API refuses a new job if the user already has a draft, queued or running job with that name.
+%%file backend/routers/jobs.py
+%%step Check after the normal validation
+%%find
+    _validate(db, user, payload)
+%%after
+    same = (db.query(Job.id).filter_by(user_id=user.id, name=payload.name)
+            .filter(Job.status.in_(("draft", "queued", "running"))).first())
+    if same:
+        raise HTTPException(409, f"You already have an open job named '{payload.name}'.")
+%%test
+def test_it(client, project):
+    owner, _, _, _, spec = project
+    assert client.post("/jobs", headers=owner, json=spec).status_code == 201
+    assert client.post("/jobs", headers=owner, json=spec).status_code == 409
+    assert client.post("/jobs", headers=owner, json={**spec, "name": "Other"}).status_code == 201
+%%skiptests test_f8_jobs.py test_job_queue.py
+%%check
+Submit the same name twice. Some old tests reuse one job name on purpose, so they fail after this change. That is expected.
+
+%%recipe f8-limit-queue | Limit the number of waiting jobs
+%%feature Queue
+%%layers API Backend
+%%ask maximum queue length; limit jobs; queue full; only 5 jobs; max waiting jobs
+%%what
+At most 5 jobs can wait on one rental. Drafts do not count.
+%%file backend/routers/jobs.py
+%%step Choose the limit
+%%find
+def require_researcher(user: User = Depends(get_current_user)):
+%%before
+MAX_WAITING_JOBS = 5
+
+
+%%step Check inside the lock, so two requests cannot both pass
+%%find
+        raise HTTPException(409, "This rental has ended.")
+%%after
+    if not spec.as_draft:
+        waiting = db.query(Job).filter_by(rental_id=rental.id, status="queued").count()
+        if waiting >= MAX_WAITING_JOBS:
+            raise HTTPException(409, f"The queue is full. At most {MAX_WAITING_JOBS} jobs can wait.")
+%%test
+def test_it(client, project):
+    owner, _, _, _, spec = project
+    codes = [client.post("/jobs", headers=owner, json=spec).status_code for _ in range(6)]
+    assert codes == [201] * 5 + [409]
+    assert client.post("/jobs", headers=owner, json={**spec, "as_draft": True}).status_code == 201
+
+%%recipe q-move-top | Add a "To top" button to the queue
+%%feature Queue
+%%layers Frontend
+%%ask move to top; run next; priority; first in queue; reorder
+%%what
+Puts a waiting job first with one click. The backend already accepts a complete new order.
+%%file frontend/src/features/jobs/JobQueue.jsx
+%%step Add the function
+%%find
+  const settings = body => change('PATCH', '', body)
+%%before
+  function toTop(index) {
+    const order = queue.pending.map(job => job.id)
+    const next = [order[index], ...order.filter((_, i) => i !== index)]
+    change('PUT', '/order', { expected_order: order, job_ids: next })
+  }
+%%step Add the button
+%%find
+              <Move up name={job.name} disabled={blocked || i === 0} onClick={() => move(i, -1)} />
+%%before
+              <button className="btn btn-outline btn-sm" disabled={blocked || i === 0} onClick={() => toTop(i)}>To top</button>
+%%page /jobs/queue?rental_id=1 | 2 | To top ; queue-whisper
+%%js
+await until(() => document.querySelectorAll('.queue-pending').length === 3); [...document.querySelectorAll('.queue-pending')][2].querySelector('button').click(); await until(() => document.querySelector('.queue-pending .t-main').textContent === 'queue-whisper'); return true
+%%check
+Press "To top" on the last job.
+%%say
+The browser sends the order it saw (`expected_order`) and the new order. If a job started in the meantime, the server answers 409 instead of using an old list. This is called optimistic concurrency control.
+
+%%recipe q-sort | Sort the whole queue (by name, or reverse)
+%%feature Queue
+%%layers Frontend
+%%ask sort queue; reverse queue; alphabetical; order by name; shortest first
+%%what
+Two buttons that send a new complete order to the existing API.
+%%file frontend/src/features/jobs/JobQueue.jsx
+%%step Add the function
+%%find
+  const settings = body => change('PATCH', '', body)
+%%before
+  function reorder(makeOrder) {
+    const order = queue.pending.map(job => job.id)
+    change('PUT', '/order', { expected_order: order, job_ids: makeOrder([...queue.pending]).map(job => job.id) })
+  }
+%%step Add the buttons
+%%find
+      <Link className="btn btn-primary" to={addJob}>+ Add job</Link>
+    </QueueHeader> : <QueueHeader
+%%replace
+      <button className="btn btn-outline" disabled={blocked || queue.pending.length < 2}
+        onClick={() => reorder(jobs => jobs.sort((a, b) => a.name.localeCompare(b.name)))}>Sort A–Z</button>
+      <button className="btn btn-outline" disabled={blocked || queue.pending.length < 2}
+        onClick={() => reorder(jobs => jobs.reverse())}>Reverse</button>
+      <Link className="btn btn-primary" to={addJob}>+ Add job</Link>
+    </QueueHeader> : <QueueHeader
+%%page /jobs/queue?rental_id=1 | 2 | Sort A–Z ; Reverse
+%%js
+await until(() => document.querySelectorAll('.queue-pending').length === 3); click('Reverse'); await until(() => document.querySelector('.queue-pending .t-main').textContent === 'queue-whisper'); return true
+
+%%recipe q-clear | Remove all waiting jobs (Clear queue)
+%%feature Queue
+%%layers API Backend Frontend
+%%ask clear queue; empty queue; cancel all jobs; remove all
+%%what
+Stops every waiting job of the rental. The running job continues.
+%%file backend/routers/jobs.py
+%%step Add the endpoint
+%%find
+@router.delete("/queues/{rental_id}/jobs/{job_id}", summary="Remove a pending job without stopping a running job")
+%%before
+@router.delete("/queues/{rental_id}/jobs", summary="Remove all pending jobs on my rental")
+def clear_queue(rental_id: int, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    rental = _my_rental(db, user, rental_id, edit=True)
+    (db.query(Job).filter_by(rental_id=rental.id, user_id=user.id, status="queued")
+     .update({Job.status: "stopped", Job.finished_at: datetime.utcnow()}))
+    db.commit()
+    return get_queue(rental_id, db, user)
+
+
+%%file frontend/src/features/jobs/JobQueue.jsx
+%%step Add the button
+%%find
+      <Link className="btn btn-primary" to={addJob}>+ Add job</Link>
+    </QueueHeader> : <QueueHeader
+%%replace
+      <button className="btn btn-danger" disabled={blocked || !queue.pending.length}
+        onClick={() => window.confirm('Remove all waiting jobs?') && change('DELETE', '/jobs')}>Clear queue</button>
+      <Link className="btn btn-primary" to={addJob}>+ Add job</Link>
+    </QueueHeader> : <QueueHeader
+%%test
+def test_it(client, project):
+    owner, other, agent, rental, spec = project
+    for _ in range(3):
+        client.post("/jobs", headers=owner, json=spec)
+    client.get(NEXT, headers=agent)                          # the first one starts
+    url = f"/jobs/queues/{rental.id}/jobs"
+    assert client.delete(url, headers=other).status_code == 404
+    got = client.delete(url, headers=owner).json()
+    assert got["pending"] == [] and got["running"]
+%%page /jobs/queue?rental_id=1 | 2 | Clear queue
+%%js
+await until(() => document.querySelectorAll('.queue-pending').length === 3); window.confirm = () => true; click('Clear queue'); await until(() => !document.querySelector('.queue-pending')); return true
+
+%%recipe q-priority | Add a "High priority" checkbox that puts a job first
+%%feature Queue
+%%layers API Backend Frontend
+%%ask priority job; urgent; high priority checkbox; skip the queue; checkbox in form
+%%what
+A checkbox in the New job form. A high-priority job enters at the front of the queue instead of the end.
+%%file backend/schemas.py
+%%step Accept the choice
+%%find
+    as_draft: bool = False
+%%after
+    high_priority: bool = False
+%%file backend/job_queue.py
+%%step Allow adding at the front
+%%find
+def enqueue(db, job):
+%%replace
+def enqueue(db, job, *, front=False):
+%%step Use a number before the first job
+%%find
+    rank = (last[0] if last else 0) + 1
+%%after
+    if front:
+        first = (db.query(func.min(QueueEntry.sort_rank)).join(Job, Job.id == QueueEntry.job_id)
+                 .filter(Job.rental_id == job.rental_id, Job.status == "queued").scalar())
+        rank = (1 if first is None else first) - 1
+%%file backend/routers/jobs.py
+%%step Do not try to save the choice as a job column
+%%find
+    job = Job(**payload.model_dump(exclude={"as_draft"}), user_id=user.id,
+%%replace
+    job = Job(**payload.model_dump(exclude={"as_draft", "high_priority"}), user_id=user.id,
+%%step Pass it to the queue
+%%find
+    if not payload.as_draft:
+        job_queue.enqueue(db, job)
+%%replace
+    if not payload.as_draft:
+        job_queue.enqueue(db, job, front=payload.high_priority)
+%%step Keep "Resume" working
+%%find
+if k not in ("rental_id", "as_draft")}
+%%replace
+if k not in ("rental_id", "as_draft", "high_priority")}
+%%find
+    child = Job(**spec.model_dump(exclude={"as_draft"}), user_id=user.id, status="queued")
+%%step Same exclusion for a resumed job
+%%replace
+    child = Job(**spec.model_dump(exclude={"as_draft", "high_priority"}), user_id=user.id, status="queued")
+%%file frontend/src/features/jobs/NewJob.jsx
+%%step Draw the checkbox
+%%find
+            <div className="field"><label htmlFor="arguments">Arguments (optional)</label>
+%%before
+            <label className="field" style={{ display: 'block' }}>
+              <input type="checkbox" checked={!!spec.high_priority}
+                onChange={(e) => setChanges((old) => ({ ...old, high_priority: e.target.checked }))} /> High priority (run before other waiting jobs)
+            </label>
+%%test
+def test_it(client, project):
+    owner, _, _, rental, spec = project
+    names = [("a", False), ("b", False), ("c", True), ("d", True)]
+    for name, high in names:
+        assert client.post("/jobs", headers=owner, json={**spec, "name": name, "high_priority": high}).status_code == 201
+    pending = client.get(f"/jobs/queues/{rental.id}", headers=owner).json()["pending"]
+    assert [j["name"] for j in pending] == ["d", "c", "a", "b"]
+%%page /jobs/new?rental_id=1&workspace_id=1 | 2 | High priority
+%%mock
+/workspaces/1 => {"id":1,"name":"resnet-finetune","drive_folder_id":"x","drive_folder_path":"My Drive / research","files":[{"path":"train.py","copyable":true},{"path":"requirements.txt","copyable":true}],"truncated":false,"script":{"path":"train.py"},"script_missing":false}
+%%js
+let sent; const old = window.fetch; window.fetch = (u, o) => { if (String(u).endsWith('/api/jobs') && o?.method === 'POST') { sent = JSON.parse(o.body); return new Promise(() => {}) } return old(u, o) }; document.querySelector('form input[type=checkbox]').click(); await sleep(100); document.querySelector('button[value="draft"]').click(); await until(() => sent); return sent.high_priority === true
+%%say
+Each waiting job has a `sort_rank`. The worker always takes the lowest number. Going to the front means using the lowest number minus one.
+
+%%recipe q-stats | Show how many jobs wait and for how long
+%%feature Queue
+%%layers Frontend
+%%ask queue length; waiting time; number of waiting jobs; queue information
+%%what
+A line of text above the table with the number of waiting jobs and the oldest waiting time.
+%%file frontend/src/features/jobs/JobQueue.jsx
+%%step Import timeAgo
+%%find
+import { dateTime, toDate } from '../../core/format'
+%%replace
+import { dateTime, timeAgo, toDate } from '../../core/format'
+%%step Show the text
+%%find
+    <section className="panel table-wrap">
+%%before
+    {queue.pending.length > 0 && <p className="muted">
+      <b>{queue.pending.length}</b> waiting · oldest submitted {timeAgo(queue.pending.map(job => job.submitted_at).sort()[0])}
+    </p>}
+%%page /jobs/queue?rental_id=1 | 2 | waiting · oldest submitted

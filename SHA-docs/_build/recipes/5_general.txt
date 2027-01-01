@@ -1,0 +1,817 @@
+%%recipe g-endpoint | Add a new API endpoint (path, query and body values)
+%%feature General
+%%layers API Backend
+%%ask create api; new route; new endpoint; GET request; POST request; path parameter; query parameter; request body; make an API
+%%what
+The three ways to receive data in FastAPI, in two small endpoints you can copy and change. Here: compare a GPU's price for a number of hours.
+%%file backend/schemas.py
+%%step Describe the body of the POST request
+%%find
+# ───────────────────────── F8 · Jobs ─────────────────────────
+%%before
+class CostRequest(BaseModel):
+    hours: int = Field(ge=1, le=1000)
+    coupon: str | None = Field(default=None, max_length=20)
+
+
+%%file backend/routers/nodes.py
+%%step Import the schema
+%%find
+from schemas import NodeCreate, NodeOwner, NodePublic, NodeUpdate
+%%replace
+from schemas import CostRequest, NodeCreate, NodeOwner, NodePublic, NodeUpdate
+%%step Add the endpoints
+%%find
+@router.get("/{node_id}", response_model=NodePublic, summary="Node detail")
+%%before
+# GET /nodes/5/cost?hours=3     node_id comes from the path, hours from the query
+@router.get("/{node_id}/cost", summary="Price for some hours")
+def node_cost(node_id: int, hours: int = Query(default=1, ge=1), db: Session = Depends(get_db),
+              user: User = Depends(get_current_user)):
+    node = db.get(Node, node_id)
+    if node is None or node.status in HIDDEN:
+        raise HTTPException(status_code=404, detail="Node not found.")
+    return {"node_id": node.id, "hours": hours, "total": float(node.hourly_rate) * hours}
+
+
+# POST /nodes/5/cost     with JSON body {"hours": 3, "coupon": "SAVE10"}
+@router.post("/{node_id}/cost", summary="Price with a coupon")
+def node_cost_with_coupon(node_id: int, payload: CostRequest, db: Session = Depends(get_db),
+                          user: User = Depends(get_current_user)):
+    result = node_cost(node_id, payload.hours, db, user)
+    if payload.coupon and payload.coupon.upper() != "SAVE10":
+        raise HTTPException(status_code=400, detail="This coupon is not valid.")
+    if payload.coupon:
+        result["total"] = round(result["total"] * 0.9, 2)
+    return result
+
+
+%%test
+def test_it(client, two_hosts):
+    nid = client.post("/nodes", json=NODE, headers=two_hosts["a"]).json()["id"]
+    r, url = two_hosts["r"], f"/nodes/{nid}/cost"
+    assert client.get(url + "?hours=3", headers=r).json()["total"] == 285
+    assert client.get(url + "?hours=0", headers=r).status_code == 422
+    assert client.post(url, json={"hours": 2, "coupon": "save10"}, headers=r).json()["total"] == 171
+    assert client.post(url, json={"hours": 2, "coupon": "bad"}, headers=r).status_code == 400
+    assert client.get(url).status_code == 401
+%%check
+Open http://localhost:8000/docs, find the endpoint, press "Try it out". Enter your session token under Authorize (the guide page "Test the API" shows how).
+%%say
+`Depends(get_db)` gives the function a database session. `Depends(get_current_user)` refuses anyone who is not signed in. Status codes: 200 OK, 201 created, 400 wrong request, 401 not signed in, 403 not allowed, 404 not found, 409 conflict, 422 wrong input.
+
+%%recipe g-page | Add a new page with a tab in the top bar
+%%feature General
+%%layers Frontend
+%%ask new page; add tab; navigation; menu; route; new screen; add link in navbar
+%%what
+Create one new folder. The project finds it by itself, adds the tab and the address. You do not edit App.jsx.
+%%file frontend/src/features/insights/index.jsx
+%%step Create this new file (the folder is new too)
+%%new
+import Insights from './Insights'
+
+// capability: who may open it ('researcher' = every user, 'host', 'admin').  order: position of the tab.
+export const routes = [
+  { path: '/insights', element: <Insights />, capability: 'researcher', nav: { label: 'Insights', order: 35 } },
+]
+%%file frontend/src/features/insights/Insights.jsx
+%%step Create the page
+%%new
+import { Link } from 'react-router-dom'
+import { useAuth } from '../../core/auth'
+import { bdt } from '../../core/format'
+import { Alert, Empty, Loading } from '../../core/ui'
+import { useFetch } from '../../core/useFetch'
+
+export default function Insights() {
+  const { user } = useAuth()
+  const { data: nodes, error, loading } = useFetch('/nodes?sort=price_asc')
+
+  return (
+    <>
+      <div className="page-head">
+        <div><h1>Insights</h1><p>Hello {user.full_name}. These are the cheapest GPUs.</p></div>
+      </div>
+      <Alert>{error}</Alert>
+      <div className="panel table-wrap">
+        {loading && <Loading />}
+        {nodes?.length === 0 && <Empty title="Nothing here yet">No GPU is listed.</Empty>}
+        {nodes?.length > 0 && (
+          <table className="table">
+            <thead><tr><th>GPU</th><th>VRAM</th><th>Price / hr</th><th /></tr></thead>
+            <tbody>{nodes.slice(0, 5).map((n) => (
+              <tr key={n.id}>
+                <td className="t-main">{n.gpu_model}</td>
+                <td>{n.vram_gb} GB</td>
+                <td>{bdt(n.hourly_rate)}</td>
+                <td><Link className="btn btn-outline btn-sm" to={`/marketplace/${n.id}`}>Open</Link></td>
+              </tr>
+            ))}</tbody>
+          </table>
+        )}
+      </div>
+    </>
+  )
+}
+%%page /insights | 2 | cheapest GPUs ; GTX 1650 SUPER
+%%js
+await until(() => document.querySelectorAll('tbody tr').length === 5); return [...document.querySelectorAll('.nav a')].some(a => a.textContent === 'Insights')
+%%check
+The tab appears without a restart. If not, press F5.
+%%say
+`registry.js` uses `import.meta.glob('../features/*/index.jsx')` to collect the `routes` of every feature folder. That is how three members could add pages without changing the same file.
+
+%%recipe g-crud | Build a complete feature (table, API and page): create, read, update, delete
+%%feature General
+%%layers Database API Backend Frontend
+%%ask CRUD; full feature; new module; create read update delete; todo; notes; announcements; feedback; from scratch; new feature; form and table
+%%what
+A complete "Notes" feature: a new table, five API endpoints and a page with form, list, search, edit, tick and delete. Copy it, then use Replace All to change `Note`/`note`/`notes` into what the question asks for (Ticket, Announcement, Feedback…).
+%%file backend/models.py
+%%step 1. The table
+%%find
+class Rental(Base):
+%%before
+class Note(Base):
+    __tablename__ = "user_notes"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    title = Column(String(120), nullable=False)
+    body = Column(Text, nullable=True)
+    priority = Column(String(10), nullable=False, default="normal")
+    done = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+%%file backend/routers/notes.py
+%%step 2. The API. Create this new file.
+%%new
+"""Notes: create, read, update and delete."""
+from datetime import datetime
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
+
+from database import get_db
+from deps import get_current_user
+from models import Note, User
+
+router = APIRouter(prefix="/notes", tags=["Notes"])
+
+
+class NoteCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(min_length=1, max_length=120)
+    body: str | None = Field(default=None, max_length=5000)
+    priority: Literal["low", "normal", "high"] = "normal"
+
+
+class NoteUpdate(BaseModel):
+    """Every field is optional, so the page can change only one of them."""
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(default=None, min_length=1, max_length=120)
+    body: str | None = Field(default=None, max_length=5000)
+    priority: Literal["low", "normal", "high"] = None
+    done: bool = None
+
+
+class NoteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    body: str | None
+    priority: str
+    done: bool
+    created_at: datetime
+
+
+def _mine(db, user, note_id):
+    note = db.get(Note, note_id)
+    if note is None or note.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Note not found.")
+    return note
+
+
+@router.get("", response_model=list[NoteOut], summary="My notes")
+def list_notes(q: str | None = Query(default=None, max_length=100), db: Session = Depends(get_db),
+               user: User = Depends(get_current_user)):
+    query = db.query(Note).filter(Note.user_id == user.id)
+    if q:
+        query = query.filter(Note.title.ilike(f"%{q}%"))
+    return query.order_by(Note.id.desc()).all()
+
+
+@router.post("", response_model=NoteOut, status_code=201, summary="Add a note")
+def create_note(payload: NoteCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    note = Note(**payload.model_dump(), user_id=user.id)
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+    return note
+
+
+@router.get("/{note_id}", response_model=NoteOut, summary="One note")
+def get_note(note_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return _mine(db, user, note_id)
+
+
+@router.patch("/{note_id}", response_model=NoteOut, summary="Change a note")
+def update_note(note_id: int, payload: NoteUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    note = _mine(db, user, note_id)
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(note, field, value)
+    db.commit()
+    db.refresh(note)
+    return note
+
+
+@router.delete("/{note_id}", summary="Delete a note")
+def delete_note(note_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    db.delete(_mine(db, user, note_id))
+    db.commit()
+    return {"deleted": note_id}
+%%file backend/main.py
+%%step 3. Switch the API on: import it
+%%find
+from routers import drive_workspaces, estimate, telemetry
+%%replace
+from routers import drive_workspaces, estimate, notes, telemetry
+%%step 4. Switch the API on: include it
+%%find
+app.include_router(drive_workspaces.router)
+%%after
+app.include_router(notes.router)
+%%file frontend/src/features/notes/index.jsx
+%%step 5. The tab. Create this new file.
+%%new
+import Notes from './Notes'
+
+export const routes = [
+  { path: '/notes', element: <Notes />, capability: 'researcher', nav: { label: 'Notes', order: 60 } },
+]
+%%file frontend/src/features/notes/Notes.jsx
+%%step 6. The page. Create this new file.
+%%new
+import { useState } from 'react'
+import { api } from '../../core/api'
+import { timeAgo } from '../../core/format'
+import { Alert, Confirm, Empty, Loading } from '../../core/ui'
+import { useFetch } from '../../core/useFetch'
+
+const EMPTY = { title: '', body: '', priority: 'normal' }
+
+export default function Notes() {
+  const [q, setQ] = useState('')
+  const { data: notes, error, reload } = useFetch(`/notes?q=${encodeURIComponent(q.trim())}`)
+  const [form, setForm] = useState(EMPTY)
+  const [editing, setEditing] = useState(null)        // id of the note in the form, or null for a new one
+  const [deleting, setDeleting] = useState(null)      // note waiting for "are you sure?"
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState(null)
+  const [problem, setProblem] = useState(null)
+
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value })
+  const clear = () => { setForm(EMPTY); setEditing(null) }
+
+  // One function for every change: call the API, show the result, load the list again.
+  const run = async (path, options, done) => {
+    setBusy(true); setProblem(null); setMessage(null)
+    try {
+      await api(path, options)
+      setMessage(done)
+      await reload()
+      return true
+    } catch (e) {
+      setProblem(e.message)
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submit = async (e) => {
+    e.preventDefault()
+    if (!form.title.trim()) { setProblem('Enter a title.'); return }
+    const ok = editing
+      ? await run(`/notes/${editing}`, { method: 'PATCH', body: form }, 'Note changed.')
+      : await run('/notes', { method: 'POST', body: form }, 'Note added.')
+    if (ok) clear()
+  }
+
+  return (
+    <>
+      <div className="page-head">
+        <div><h1>Notes</h1><p>Write down what you want to remember.</p></div>
+        <label className="search"><input type="search" placeholder="Search notes…" aria-label="Search notes"
+          value={q} onChange={(e) => setQ(e.target.value)} /></label>
+      </div>
+      <Alert kind="ok" onClose={() => setMessage(null)}>{message}</Alert>
+      <Alert onClose={() => setProblem(null)}>{problem || error}</Alert>
+
+      <div className="sidebar-layout">
+        <form className="card stack" style={{ gap: 12, alignSelf: 'start' }} onSubmit={submit}>
+          <div className="section-title" style={{ margin: 0 }}>{editing ? 'Edit note' : 'New note'}</div>
+          <input className="input" placeholder="Title" aria-label="Title" maxLength={120} value={form.title} onChange={set('title')} />
+          <textarea className="input" placeholder="Details (optional)" aria-label="Details" rows={4} value={form.body} onChange={set('body')} />
+          <select className="select" aria-label="Priority" value={form.priority} onChange={set('priority')}>
+            <option value="low">Low priority</option><option value="normal">Normal</option><option value="high">High priority</option>
+          </select>
+          <button className="btn btn-primary" disabled={busy}>{editing ? 'Save changes' : 'Add note'}</button>
+          {editing && <button type="button" className="btn btn-ghost" onClick={clear}>Cancel</button>}
+        </form>
+
+        <div className="panel table-wrap">
+          {!notes && !error && <Loading />}
+          {notes?.length === 0 && <Empty title="No notes">Add your first note on the left.</Empty>}
+          {notes?.length > 0 && (
+            <table className="table">
+              <thead><tr><th>Done</th><th>Title</th><th>Priority</th><th>Added</th><th /></tr></thead>
+              <tbody>{notes.map((n) => (
+                <tr key={n.id}>
+                  <td><input type="checkbox" checked={n.done} disabled={busy} aria-label={`Done: ${n.title}`}
+                    onChange={() => run(`/notes/${n.id}`, { method: 'PATCH', body: { done: !n.done } }, 'Note changed.')} /></td>
+                  <td className="t-main" style={n.done ? { textDecoration: 'line-through' } : undefined}>{n.title}<div className="muted">{n.body}</div></td>
+                  <td><span className={`badge ${n.priority === 'high' ? 'err' : ''}`}>{n.priority}</span></td>
+                  <td className="muted">{timeAgo(n.created_at)}</td>
+                  <td>
+                    <button className="btn btn-outline btn-sm" onClick={() => {
+                      setEditing(n.id); setForm({ title: n.title, body: n.body || '', priority: n.priority })
+                    }}>Edit</button>{' '}
+                    <button className="btn btn-ghost btn-sm" onClick={() => setDeleting(n)}>Delete</button>
+                  </td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      {deleting && (
+        <Confirm title="Delete this note?" danger confirmLabel="Delete" busy={busy} onCancel={() => setDeleting(null)}
+          onConfirm={async () => {
+            await run(`/notes/${deleting.id}`, { method: 'DELETE' }, 'Note deleted.')
+            if (editing === deleting.id) clear()
+            setDeleting(null)
+          }}>
+          <p>"{deleting.title}" will be removed for ever.</p>
+        </Confirm>
+      )}
+    </>
+  )
+}
+%%test
+def test_it(client, two_hosts):
+    a, r = two_hosts["a"], two_hosts["r"]
+    n = client.post("/notes", json={"title": " Buy GPU ", "priority": "high"}, headers=r).json()
+    assert n["title"] == "Buy GPU" and n["done"] is False
+    assert client.post("/notes", json={"title": "  "}, headers=r).status_code == 422
+    url = f"/notes/{n['id']}"
+    got = client.patch(url, json={"done": True}, headers=r).json()
+    assert got["done"] and got["title"] == "Buy GPU"
+    assert client.patch(url, json={"title": None}, headers=r).status_code == 422
+    assert len(client.get("/notes?q=gpu", headers=r).json()) == 1 and client.get("/notes?q=zzz", headers=r).json() == []
+    assert client.get(url, headers=a).status_code == 404 and client.get("/notes", headers=a).json() == []
+    assert client.delete(url, headers=r).status_code == 200 and client.get(url, headers=r).status_code == 404
+%%page /notes | 2 | No notes
+%%js
+await type('[aria-label="Title"]', 'First'); click('Add note'); await until(() => document.querySelectorAll('tbody tr').length === 1); click('Edit'); await until(() => text().includes('Save changes')); await type('[aria-label="Title"]', 'Second'); click('Save changes'); await until(() => document.querySelector('tbody').textContent.includes('Second')); document.querySelector('tbody input').click(); await until(() => document.querySelector('tbody input').checked); click('Delete'); await until(() => document.querySelector('.modal')); document.querySelector('.modal .btn-danger').click(); await until(() => text().includes('No notes')); return true
+%%check
+Restart the backend. Add, edit, tick, search and delete a note. Refresh the page to prove that it is saved.
+%%tip
+Make it public for everyone: remove `.filter(Note.user_id == user.id)` in `list_notes`.
+Only an admin may write: use `Depends(require_admin)` in create, update and delete, and keep `get_current_user` for reading. That is an "Announcements" feature.
+Connect it to a GPU: add `node_id = Column(Integer, ForeignKey("nodes.id"), nullable=False)` to the model and `node_id: int` to `NoteCreate`.
+%%say
+The path of one click: button → `api()` → `/api/notes` → Vite sends it to port 8000 → the FastAPI function → SQLAlchemy → the database → JSON back → `reload()` → React draws the new list. Every query checks `user_id`, so one user cannot read another user's notes.
+
+%%recipe g-admin-page | Add an admin-only page that lists every job
+%%feature General
+%%layers API Backend Frontend
+%%ask admin page; role based access; only admin; permission; admin jobs; all users jobs; access control; protect route; join tables
+%%what
+A protected endpoint with a join of jobs and users, and a table in a new admin tab "All jobs". (The admin tab "Jobs" already exists and belongs to Member 3.)
+%%file backend/routers/jobs.py
+%%step Import the admin guard
+%%find
+from deps import get_current_user
+%%replace
+from deps import get_current_user, require_admin
+%%step Add the endpoint (it must be above /{job_id})
+%%find
+@router.get("/rentals", summary="My active, unexpired rentals and their worker availability")
+%%before
+@router.get("/all", summary="Every job on the platform (admin only)")
+def all_jobs(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    rows = db.query(Job, User.full_name).join(User, User.id == Job.user_id).order_by(Job.id.desc()).limit(200).all()
+    return [{"id": job.id, "name": job.name, "user": name, "status": job.status,
+             "created_at": job.created_at, "duration_seconds": job.duration_seconds} for job, name in rows]
+
+
+%%file frontend/src/features/jobs/AdminJobs.jsx
+%%step Create this new file
+%%new
+import { dateTime } from '../../core/format'
+import { Alert, Empty, Loading, StatusBadge } from '../../core/ui'
+import { useFetch } from '../../core/useFetch'
+import { duration } from './MyJobs'
+
+export default function AdminJobs() {
+  const { data: jobs, error } = useFetch('/jobs/all')
+  return (
+    <>
+      <div className="page-head"><div><h1>All jobs</h1><p>The latest 200 jobs on the platform</p></div></div>
+      <Alert>{error}</Alert>
+      <div className="panel table-wrap">
+        {!jobs && !error && <Loading />}
+        {jobs?.length === 0 && <Empty title="No jobs yet" />}
+        {jobs?.length > 0 && (
+          <table className="table">
+            <thead><tr><th>Job</th><th>User</th><th>Status</th><th>Duration</th><th>Created</th></tr></thead>
+            <tbody>{jobs.map((j) => (
+              <tr key={j.id}>
+                <td className="t-main">{j.name}</td><td>{j.user}</td><td><StatusBadge status={j.status} /></td>
+                <td>{duration(j.duration_seconds)}</td><td className="muted">{dateTime(j.created_at)}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        )}
+      </div>
+    </>
+  )
+}
+%%file frontend/src/features/jobs/index.jsx
+%%step Import the page
+%%find
+import JobQueue from './JobQueue'
+%%after
+import AdminJobs from './AdminJobs'
+%%step Add the route
+%%find
+  { path: '/jobs/new', element: <NewJob />, capability: 'researcher' },
+%%before
+  { path: '/admin/all-jobs', element: <AdminJobs />, capability: 'admin', nav: { label: 'All jobs', order: 45 } },
+%%test
+def test_it(client, project, make_user, login):
+    owner, _, _, _, spec = project
+    client.post("/jobs", headers=owner, json=spec)
+    admin = login(make_user("boss@x.com", is_admin=True))
+    got = client.get("/jobs/all", headers=admin).json()
+    assert got[0]["user"] == "Owner" and got[0]["status"] == "queued"
+    assert client.get("/jobs/all", headers=owner).status_code == 403
+%%page /admin/all-jobs | 1 | bert-classifier ; Shahriar
+%%say
+The real protection is `Depends(require_admin)` in the backend: everyone else gets 403. `capability: 'admin'` in React only hides the page.
+
+%%recipe g-badge | Change a status text or colour, or add a new status
+%%feature General
+%%layers Frontend
+%%ask change badge color; rename status; change text; status label; colour; online to available
+%%what
+All status badges of the project come from one list.
+%%file frontend/src/core/ui.jsx
+%%step Change the class (colour) or the text
+%%find
+  completed: ['off', 'Completed'],
+%%replace
+  completed: ['ok', 'Finished'],
+%%page /jobs/1 | 2 | Finished
+%%tip
+Colours: `ok` green · `busy` orange · `err` red · `info` blue · `off` grey · `''` violet.
+%%check
+The badge of `bert-classifier` is green and says "Finished".
+
+%%recipe g-theme | Change the main colour, the font size or round corners
+%%feature General
+%%layers Frontend
+%%ask change color; theme; css; button color; font; style; background; design change
+%%what
+The colours are CSS variables at the top of one file. Changing one value changes every button, link and chart.
+%%file frontend/src/styles.css
+%%step Use green instead of violet
+%%find
+  --accent:#6D5EF8;
+  --accent-600:#5B4CE6;
+  --accent-weak:#EEECFE;
+%%replace
+  --accent:#0F8A5F;
+  --accent-600:#0B7350;
+  --accent-weak:#E3F5EE;
+%%page /marketplace | 2 | Marketplace
+%%js
+return getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#0F8A5F'
+%%tip
+`--bg` page background · `--surface` cards · `--text` text · `--muted` grey text · `--r` round corners · `font-size` in `body`.
+For one element only: `style={{ color: 'red', fontSize: 20, marginTop: 10 }}` (two braces, camelCase names).
+
+%%recipe g-dark | Add a dark mode button
+%%feature General
+%%layers Frontend
+%%ask dark mode; theme toggle; night mode; light dark switch
+%%what
+A button in the top bar. The choice is kept after a refresh.
+%%file frontend/src/styles.css
+%%step Add the dark colours
+%%find
+*{box-sizing:border-box}
+%%before
+:root[data-theme="dark"]{
+  --bg:#0F1219; --surface:#181C26; --surface-2:#1F2430; --border:#2A3040; --border-strong:#3A4256;
+  --text:#E8EAF0; --muted:#A0A7B8; --faint:#7D8598;
+  --accent:#8B7FFB; --accent-600:#A79DFF; --accent-weak:#2A2650;
+  --success-weak:#12382A; --warn-weak:#3D2C12; --danger-weak:#43201D; --info-weak:#16304D;
+  --success-text:#5BD9A0; --warn-text:#F5B95F; --danger-text:#FF9B8F;
+  color-scheme:dark;
+}
+:root[data-theme="dark"] :is(.input,.select,.input-group,.search,.btn-outline){background:var(--surface-2); color:var(--text)}
+:root[data-theme="dark"] :is(.input-group,.search) input{background:transparent; color:var(--text)}
+%%file frontend/src/core/Shell.jsx
+%%step Add the button component
+%%find
+function UserMenu() {
+%%before
+function ThemeButton() {
+  const [dark, setDark] = useState(() => localStorage.getItem('tg_theme') === 'dark')
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    localStorage.setItem('tg_theme', dark ? 'dark' : 'light')
+  }, [dark])
+  return <button className="btn btn-ghost btn-sm" onClick={() => setDark(!dark)}>{dark ? 'Light' : 'Dark'}</button>
+}
+
+%%step Show it in the top bar
+%%find
+          <ModeSwitch />
+%%before
+          <ThemeButton />
+%%page /marketplace | 2 | Dark
+%%js
+click('Dark'); await until(() => getComputedStyle(document.body).backgroundColor === 'rgb(15, 18, 25)'); return localStorage.tg_theme === 'dark'
+%%say
+Every style uses variables such as `var(--surface)`. Dark mode only gives these variables other values.
+
+%%recipe g-tabs | Add tabs inside a page
+%%feature General
+%%layers Frontend
+%%ask tabs; switch view; sections; show hide; toggle content; conditional rendering
+%%what
+Two tabs on the GPU page: Specifications and a new "Rental rules" text.
+%%file frontend/src/features/marketplace/NodeDetail.jsx
+%%step Import useState
+%%find
+import { Link, useParams } from 'react-router-dom'
+%%before
+import { useState } from 'react'
+%%step Add the component
+%%find
+export default function NodeDetail() {
+%%before
+function InfoTabs({ node }) {
+  const [tab, setTab] = useState('about')
+  return (
+    <div className="card">
+      <div className="tabs" role="tablist" style={{ marginBottom: 14 }}>
+        {[['about', 'About'], ['rules', 'Rental rules']].map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
+        ))}
+      </div>
+      {tab === 'about' && <p>{node.gpu_model} with {node.vram_gb} GB VRAM, hosted by {node.host_name}.</p>}
+      {tab === 'rules' && <ul><li>The price is locked when the rental starts.</li><li>Your files stay in your Google Drive.</li></ul>}
+    </div>
+  )
+}
+
+%%step Show it
+%%find
+          <div className="card stack">
+            <div className="section-title">Node reputation</div>
+%%before
+          <InfoTabs node={node} />
+%%page /marketplace/4 | 2 | About ; hosted by
+%%js
+click('Rental rules'); await until(() => text().includes('price is locked') && !text().includes('hosted by')); return true
+%%say
+`{tab === 'about' && <p>…</p>}` means: if the left side is true, draw the right side.
+
+%%recipe g-bar-chart | Draw a bar chart without a library
+%%feature General
+%%layers Frontend
+%%ask bar chart; graph; chart; price chart; visualization; statistics chart
+%%what
+A small reusable bar chart. The example shows jobs by status on My Jobs.
+%%file frontend/src/core/BarChart.jsx
+%%step Create this new file
+%%new
+// <BarChart title="Jobs" data={[['completed', 4], ['failed', 1]]} />
+export default function BarChart({ title, data, unit = '' }) {
+  const max = Math.max(...data.map(([, value]) => value), 1)
+  return (
+    <div className="card" role="img" aria-label={title}>
+      <div className="section-title">{title}</div>
+      {data.map(([label, value]) => (
+        <div key={label} style={{ display: 'grid', gridTemplateColumns: '120px 1fr 60px', gap: 10, alignItems: 'center', marginBottom: 8 }}>
+          <span className="muted">{label}</span>
+          <span style={{ height: 14, borderRadius: 4, background: 'var(--accent)', width: `${(100 * value) / max}%` }} />
+          <b>{value}{unit}</b>
+        </div>
+      ))}
+    </div>
+  )
+}
+%%file frontend/src/features/jobs/MyJobs.jsx
+%%step Import it
+%%find
+import { useFetch } from '../../core/useFetch'
+%%after
+import BarChart from '../../core/BarChart'
+%%step Count the jobs and draw the chart
+%%find
+      <div className="filterbar jobs-filters" aria-label="Filter by status">
+%%before
+      {jobs.length > 0 && (
+        <div style={{ marginBottom: 18 }}>
+          <BarChart title="Jobs by status" data={filters.slice(1)
+            .map((name) => [name, jobs.filter((j) => j.status === name).length]).filter(([, count]) => count > 0)} />
+        </div>
+      )}
+%%page /jobs | 2 | Jobs by status ; queued
+%%tip
+Prices in the marketplace: `<BarChart title="Price per hour" unit=" ৳" data={nodes.map((n) => [n.gpu_model, n.hourly_rate])} />`.
+
+%%recipe g-auto-refresh | Make a page refresh itself, or change how often
+%%feature General
+%%layers Frontend
+%%ask auto refresh; live update; refresh button; every 10 seconds; polling; setInterval; last updated
+%%what
+`useSnapshot(paths, milliseconds)` loads data again and again. This changes the marketplace to every 5 seconds and adds a Refresh button with the time.
+%%file frontend/src/features/marketplace/Marketplace.jsx
+%%step Show the button
+%%find
+      <div className="sidebar-layout">
+%%before
+      <div className="between" style={{ marginBottom: 12 }}>
+        <span className="muted">Updated {new Date().toLocaleTimeString()}</span>
+        <button className="btn btn-outline btn-sm" onClick={refreshNow}>Refresh</button>
+      </div>
+%%step Use a shorter time and a second list of numbers
+%%find
+  const available = ready?.length ?? 0
+%%after
+  const { reload: refreshNow } = useSnapshot(['/nodes'], 5000)
+%%page /marketplace | 2 | Updated ; Refresh
+%%js
+click('Refresh'); await sleep(300); return text().includes('Updated')
+%%say
+Polling means asking the server again after some time. `useSnapshot` uses `setTimeout` and stops it with `clearTimeout` when the user leaves the page.
+
+%%recipe g-form-kit | Copy any form control (dropdown, radio, checkbox, date, slider, file)
+%%feature General
+%%layers Frontend
+%%ask dropdown; radio button; checkbox; date picker; text area; slider; file upload; form; input; validation; submit form; multi select; color picker; popup; modal
+%%what
+One page with every common control and its state, error messages and a popup. Copy the part you need.
+%%file frontend/src/features/formkit/index.jsx
+%%step Create this new file
+%%new
+import FormKit from './FormKit'
+
+export const routes = [
+  { path: '/form-kit', element: <FormKit />, capability: 'researcher', nav: { label: 'Form kit', order: 90 } },
+]
+%%file frontend/src/features/formkit/FormKit.jsx
+%%step Create this new file
+%%new
+import { useState } from 'react'
+import { Alert, Confirm, Switch } from '../../core/ui'
+
+const START = { name: '', email: '', gpus: 1, size: 'medium', plan: 'hourly', tags: [], date: '', power: 50, notes: '', agree: false, alerts: true, file: null }
+
+export default function FormKit() {
+  const [f, setF] = useState(START)                     // all values of the form in one object
+  const [errors, setErrors] = useState({})
+  const [asking, setAsking] = useState(false)
+  const [saved, setSaved] = useState(null)
+
+  const put = (key, value) => setF((old) => ({ ...old, [key]: value }))
+  const toggleTag = (tag) => put('tags', f.tags.includes(tag) ? f.tags.filter((t) => t !== tag) : [...f.tags, tag])
+
+  const validate = () => {
+    const e = {}
+    if (f.name.trim().length < 3) e.name = 'Enter at least 3 letters.'
+    if (!/^\S+@\S+\.\S+$/.test(f.email)) e.email = 'Enter a correct email address.'
+    if (!Number.isInteger(Number(f.gpus)) || f.gpus < 1 || f.gpus > 8) e.gpus = 'Choose 1 to 8.'
+    if (!f.date) e.date = 'Choose a date.'
+    if (!f.agree) e.agree = 'You must agree first.'
+    return e
+  }
+  const submit = (event) => {
+    event.preventDefault()                               // stop the browser from reloading the page
+    const e = validate()
+    setErrors(e)
+    setSaved(null)
+    if (!Object.keys(e).length) setAsking(true)
+  }
+
+  return (
+    <>
+      <div className="page-head"><div><h1>Form kit</h1><p>Copy the control you need</p></div></div>
+      <Alert kind="ok">{saved}</Alert>
+      <form className="card stack" style={{ maxWidth: 560 }} onSubmit={submit} noValidate>
+
+        <div className="field"><label htmlFor="fk-name">Text</label>
+          <input id="fk-name" className="input" value={f.name} onChange={(e) => put('name', e.target.value)} />
+          {errors.name && <div className="err-text" style={{ color: 'var(--danger-text)' }}>{errors.name}</div>}</div>
+
+        <div className="field"><label htmlFor="fk-email">Email</label>
+          <input id="fk-email" className="input" type="email" value={f.email} onChange={(e) => put('email', e.target.value)} />
+          {errors.email && <div style={{ color: 'var(--danger-text)' }}>{errors.email}</div>}</div>
+
+        <div className="field"><label htmlFor="fk-gpus">Number</label>
+          <input id="fk-gpus" className="input" type="number" min="1" max="8" value={f.gpus} onChange={(e) => put('gpus', e.target.value)} />
+          {errors.gpus && <div style={{ color: 'var(--danger-text)' }}>{errors.gpus}</div>}</div>
+
+        <div className="field"><label htmlFor="fk-size">Dropdown</label>
+          <select id="fk-size" className="select" value={f.size} onChange={(e) => put('size', e.target.value)}>
+            {['small', 'medium', 'large'].map((s) => <option key={s} value={s}>{s}</option>)}
+          </select></div>
+
+        <div className="field"><label>Radio buttons</label>
+          {['hourly', 'daily'].map((p) => (
+            <label key={p} style={{ display: 'inline-block', marginRight: 16 }}>
+              <input type="radio" name="plan" checked={f.plan === p} onChange={() => put('plan', p)} /> {p}</label>
+          ))}</div>
+
+        <div className="field"><label>Choose several</label>
+          <div className="filterbar">{['vision', 'text', 'audio'].map((t) => (
+            <button key={t} type="button" className={`chip sm${f.tags.includes(t) ? ' on' : ''}`} onClick={() => toggleTag(t)}>{t}</button>
+          ))}</div></div>
+
+        <div className="field"><label htmlFor="fk-date">Date</label>
+          <input id="fk-date" className="input" type="date" value={f.date} onChange={(e) => put('date', e.target.value)} />
+          {errors.date && <div style={{ color: 'var(--danger-text)' }}>{errors.date}</div>}</div>
+
+        <div className="field"><label htmlFor="fk-power">Slider: {f.power}%</label>
+          <input id="fk-power" type="range" min="0" max="100" value={f.power} onChange={(e) => put('power', Number(e.target.value))} /></div>
+
+        <div className="field"><label htmlFor="fk-notes">Long text ({f.notes.length}/200)</label>
+          <textarea id="fk-notes" className="input" rows={3} maxLength={200} value={f.notes} onChange={(e) => put('notes', e.target.value)} /></div>
+
+        <div className="field"><label htmlFor="fk-file">File</label>
+          <input id="fk-file" type="file" onChange={(e) => put('file', e.target.files[0] || null)} />
+          {f.file && <small className="muted">{f.file.name}, {f.file.size} bytes</small>}</div>
+
+        <div className="between"><span>On / off switch</span><Switch on={f.alerts} onChange={(v) => put('alerts', v)} label="Alerts" /></div>
+
+        <label><input type="checkbox" checked={f.agree} onChange={(e) => put('agree', e.target.checked)} /> I agree
+          {errors.agree && <div style={{ color: 'var(--danger-text)' }}>{errors.agree}</div>}</label>
+
+        <div className="between">
+          <button type="button" className="btn btn-ghost" onClick={() => { setF(START); setErrors({}) }}>Reset</button>
+          <button className="btn btn-primary">Save</button>
+        </div>
+      </form>
+
+      {asking && (
+        <Confirm title="Save this form?" confirmLabel="Yes, save" onCancel={() => setAsking(false)}
+          onConfirm={() => { setAsking(false); setSaved(`Saved ${f.name}.`) }}>
+          <p>Here you would call <code>{"await api('/path', { method: 'POST', body: f })"}</code></p>
+        </Confirm>
+      )}
+    </>
+  )
+}
+%%page /form-kit | 2 | Form kit ; Dropdown
+%%js
+click('Save'); await until(() => text().includes('at least 3 letters')); await type('#fk-name', 'Test'); await type('#fk-email', 'a@b.co'); await type('#fk-date', '2027-01-10'); document.querySelector('.card input[type=checkbox]').click(); await sleep(100); click('Save'); await until(() => text().includes('Yes, save')); click('Yes, save'); await until(() => text().includes('Saved Test')); return true
+%%check
+Open the tab "Form kit". Delete the folder `features/formkit` when you no longer need it.
+%%say
+A "controlled input" has `value` from state and `onChange` that writes the state. React is always the owner of the value, so validation and reset are easy.
+
+%%recipe g-text | Change a text, title, button or placeholder
+%%feature General
+%%layers Frontend
+%%ask change text; rename button; change heading; change title; placeholder; rename tab; change label
+%%what
+Find the text in the project (Ctrl+Shift+F in VS Code), then change it. Example: the marketplace tab and a button.
+%%file frontend/src/features/marketplace/index.jsx
+%%step Rename the tab
+%%find
+nav: { label: 'Marketplace', order: 10 }
+%%replace
+nav: { label: 'GPU Store', order: 10 }
+%%file frontend/src/features/marketplace/Marketplace.jsx
+%%step Rename a button
+%%find
+>Reset filters</button>
+%%replace
+>Clear everything</button>
+%%page /marketplace | 2 | GPU Store ; Clear everything
+%%tip
+Search for a short part of the text. A sentence with a value inside, such as "3 of 8 nodes", is split in the code.

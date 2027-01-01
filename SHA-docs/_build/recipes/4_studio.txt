@@ -1,0 +1,443 @@
+%%recipe f9-loss-chart | Draw the training-loss curve automatically
+%%feature F9
+%%layers Frontend
+%%ask loss chart; loss curve; training graph; plot loss; accuracy graph; chart; visualization; metrics history; line chart
+%%what
+Your project proposal promises an "automatically rendered training-loss curve". The studio now shows only the latest number. This keeps every value it finds in the log and draws a line for each loss.
+%%file frontend/src/features/jobs/transcript.js
+%%step Make room for the history
+%%find
+  return { rows: [], metrics: {}, pending: {}, cursor: 0, training: false }
+%%replace
+  return { rows: [], metrics: {}, history: {}, pending: {}, cursor: 0, training: false }
+%%step Keep the history between pages of the log
+%%find
+    pending: { ...previous.pending } }
+%%replace
+    pending: { ...previous.pending }, history: { ...previous.history } }
+%%step Remember every value, not only the last one
+%%find
+      log.metrics[key] = { value, index }
+%%after
+      log.history[key] = [...(log.history[key] || []), parseFloat(value)]
+%%file frontend/src/features/jobs/LossChart.jsx
+%%step Create this new file
+%%new
+const W = 640, H = 220, LEFT = 46, BOTTOM = 22, TOP = 10
+const COLORS = ['var(--accent)', 'var(--warn)', 'var(--success)', 'var(--danger)']
+
+// history = { loss: [2.1, 1.8, ...], val_loss: [...], accuracy: [...] }
+export default function LossChart({ history, show = 'loss', title = 'Training loss' }) {
+  const series = Object.entries(history).filter(([name, values]) => name.includes(show) && values.length > 1)
+  if (!series.length) return null
+  const all = series.flatMap(([, values]) => values)
+  const max = Math.max(...all), min = Math.min(...all)
+  const range = max - min || 1
+  const x = (i, count) => LEFT + (i / (count - 1)) * (W - LEFT - 10)
+  const y = (v) => TOP + (1 - (v - min) / range) * (H - TOP - BOTTOM)
+  return (
+    <div className="panel-body">
+      <div className="between wrap">
+        <h3 style={{ fontSize: 14 }}>{title}</h3>
+        <span className="row gap-sm wrap">{series.map(([name, values], i) => (
+          <small key={name} style={{ color: COLORS[i % COLORS.length] }}>■ {name} {values[values.length - 1]}</small>
+        ))}</span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={title}>
+        {[max, (max + min) / 2, min].map((v) => (
+          <g key={v}>
+            <line x1={LEFT} x2={W - 10} y1={y(v)} y2={y(v)} className="chart-grid" />
+            <text x={LEFT - 6} y={y(v) + 4} textAnchor="end" className="chart-tick">{v.toFixed(2)}</text>
+          </g>
+        ))}
+        {series.map(([name, values], i) => (
+          <polyline key={name} fill="none" strokeWidth="2" stroke={COLORS[i % COLORS.length]}
+            points={values.map((v, n) => `${x(n, values.length)},${y(v)}`).join(' ')} />
+        ))}
+        <text x={LEFT} y={H - 4} className="chart-tick">1</text>
+        <text x={W - 10} y={H - 4} textAnchor="end" className="chart-tick">{Math.max(...series.map(([, v]) => v.length))} reports</text>
+      </svg>
+    </div>
+  )
+}
+%%file frontend/src/features/jobs/Terminal.jsx
+%%step Import it
+%%find
+import { appendPage, emptyLog } from './transcript'
+%%after
+import LossChart from './LossChart'
+%%step Read the history
+%%find
+  const { rows, metrics, caughtUp, error } = useLog(id, live)
+%%replace
+  const { rows, metrics, history, caughtUp, error } = useLog(id, live)
+%%step Draw the chart
+%%find
+      {Object.keys(metrics).length > 0 && (
+%%before
+      <LossChart history={history} />
+%%page /jobs/1 | 2 | Training loss ; val_loss
+%%js
+await until(() => document.querySelectorAll('.studio-terminal polyline').length === 2); document.querySelector('.studio-terminal polyline').scrollIntoView({ block: 'center' }); await sleep(200); return document.querySelector('.studio-terminal polyline').getAttribute('points').split(' ').length === 20
+%%check
+Open the `bert-classifier` job. Two lines go down. For a live chart, open `live-resnet-demo` while `demo_data.py --live` runs.
+%%tip
+Accuracy chart: add a second line `<LossChart history={history} show="acc" title="Accuracy" />`.
+%%say
+The training script only prints text. `transcript.js` finds `name=number` pairs with a regular expression, for known names such as loss, val_loss, accuracy and lr. The chart is plain SVG: each value becomes an x,y point and `<polyline>` joins them, so no chart library is needed.
+
+%%recipe f9-progress | Show a training progress bar and time left
+%%feature F9
+%%layers Frontend
+%%ask progress bar; epoch progress; percentage; ETA; estimated time remaining; how much is done
+%%what
+Finds "Epoch 3/10" in the log and shows a bar with the percentage and a time estimate.
+%%file frontend/src/features/jobs/Terminal.jsx
+%%step Add the component
+%%find
+export default function Terminal({ id, live, connected }) {
+%%before
+function Progress({ rows, live }) {
+  const seen = rows.map((r) => ({ at: r.at, m: r.text.match(/epoch\D{0,3}(\d+)\s*(?:\/|of)\s*(\d+)/i) })).filter((r) => r.m)
+  if (!seen.length) return null
+  const last = seen[seen.length - 1]
+  const done = Number(last.m[1]), total = Number(last.m[2])
+  if (!total || done > total) return null
+  const percent = Math.round((100 * done) / total)
+  const steps = done - Number(seen[0].m[1])
+  const perEpoch = steps > 0 ? (toDate(last.at) - toDate(seen[0].at)) / steps : null      // milliseconds
+  const minutes = perEpoch && Math.ceil((perEpoch * (total - done)) / 60000)
+  return (
+    <div className="panel-body">
+      <div className="between"><b>Epoch {done} of {total}</b>
+        <span className="muted">{percent}%{live && minutes > 0 && ` · about ${minutes} min left`}</span></div>
+      <div className="meter" style={{ marginTop: 8 }}><span style={{ width: `${percent}%` }} /></div>
+    </div>
+  )
+}
+
+%%step Show it above the log
+%%find
+      <div className="terminal-tools">
+%%before
+      <Progress rows={rows} live={live} />
+%%page /jobs/1 | 2 | Epoch 20 of 20 ; 100%
+%%check
+Open any practice job that has a log.
+%%tip
+If the script prints steps instead: change the pattern to `/step\D{0,3}(\d+)\s*\/\s*(\d+)/i`.
+
+%%recipe f9-stream-filter | Show only errors or only output in the terminal
+%%feature F9
+%%layers Frontend
+%%ask filter log; only stderr; show errors; stdout; log level filter
+%%what
+Buttons for All, stdout, stderr and worker lines.
+%%file frontend/src/features/jobs/Terminal.jsx
+%%step Remember the choice
+%%find
+  const [wrap, setWrap] = useState(true)
+%%after
+  const [stream, setStream] = useState('all')
+%%step Use it in the filter
+%%find
+    return q ? rows.filter(row => row.stream.includes(q) || row.text.toLowerCase().includes(q)) : rows
+  }, [rows, query])
+%%replace
+    const lines = stream === 'all' ? rows : rows.filter(row => row.stream === stream)
+    return q ? lines.filter(row => row.stream.includes(q) || row.text.toLowerCase().includes(q)) : lines
+  }, [rows, query, stream])
+%%step Draw the buttons
+%%find
+        <button className={'chip sm' + (follow ? ' on' : '')} aria-pressed={follow}
+%%before
+        {['all', 'stdout', 'stderr', 'worker'].map(s => (
+          <button key={s} className={'chip sm' + (stream === s ? ' on' : '')} onClick={() => { setStream(s); jump(0) }}>{s}</button>
+        ))}
+%%page /jobs/2 | 2 | stderr ; RuntimeError
+%%js
+await until(() => document.querySelectorAll('.log-row').length > 3); [...document.querySelectorAll('.terminal-tools .chip')].find(b => b.textContent === 'stderr').click(); await until(() => document.querySelectorAll('.log-row').length === 3); return true
+%%check
+Open `gan-experiment` and press stderr. Only the error lines stay.
+%%say
+`useMemo` calculates the filtered list again only when rows, query or stream change. Each of them must be in the list at the end, otherwise the screen would show an old result.
+
+%%recipe f9-errors | Highlight errors and count them
+%%feature F9
+%%layers Frontend
+%%ask highlight error; red text; count errors; warning lines; color log
+%%what
+Lines that contain "error", "exception" or "traceback" become red, and a badge shows how many there are.
+%%file frontend/src/features/jobs/Terminal.jsx
+%%step Describe an error line
+%%find
+const PAGE = 300
+%%after
+const isError = row => /error|exception|traceback/i.test(row.text)
+%%step Show the count
+%%find
+        <h3>{live ? 'Live terminal' : 'Execution log'}</h3>
+%%after
+        {rows.some(isError) && <span className="badge err">{rows.filter(isError).length} error lines</span>}
+%%step Colour the text
+%%find
+<span>{row.text}</span>
+%%replace
+<span style={isError(row) ? { color: '#ff8e8e', fontWeight: 600 } : undefined}>{row.text}</span>
+%%page /jobs/2 | 2 | 2 error lines
+
+%%recipe f9-copy-log | Add a "Copy log" button
+%%feature F9
+%%layers Frontend
+%%ask copy logs; copy to clipboard; share log
+%%what
+Copies all log text with the existing CopyButton component.
+%%file frontend/src/features/jobs/Terminal.jsx
+%%step Import the button
+%%find
+import { Alert } from '../../core/ui'
+%%replace
+import { Alert, CopyButton } from '../../core/ui'
+%%step Show it
+%%find
+        <button className="btn btn-outline btn-sm actions" disabled={!rows.length || !caughtUp || !!error}
+%%before
+        {rows.length > 0 && <CopyButton label="Copy log" text={rows.map(row => row.text).join('\n')} />}
+%%page /jobs/1 | 2 | Copy log
+
+%%recipe f9-pause | Pause and resume the live updates
+%%feature F9
+%%layers Frontend
+%%ask stop auto refresh; pause updates; polling interval; refresh every 5 seconds; change refresh rate; real time
+%%what
+A button that stops the studio's automatic refresh, and a constant for the refresh time.
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Put the refresh time in one place
+%%find
+const isLive = job => job?.status === 'running' || job?.status === 'queued'
+%%after
+const REFRESH_MS = 2000
+%%find
+          timer = setTimeout(refresh, 2000)
+%%step Use it
+%%replace
+          timer = setTimeout(refresh, REFRESH_MS)
+%%step Remember if it is paused
+%%find
+  const { data, error, now, reload } = useStudio(id, busy)
+%%replace
+  const [paused, setPaused] = useState(false)
+  const { data, error, now, reload } = useStudio(id, busy || paused)
+%%step Add the button
+%%find
+          {rental && (live || draft || job.status === 'interrupted') &&
+%%before
+          {live && <button className="btn btn-ghost" onClick={() => setPaused(!paused)}>{paused ? 'Resume updates' : 'Pause updates'}</button>}
+%%page /jobs/5 | 2 | Pause updates
+%%js
+click('Pause updates'); await until(() => text().includes('Resume updates')); click('Resume updates'); await until(() => text().includes('Pause updates')); return true
+%%check
+Press it on a running job. The runtime clock stops. The terminal has its own timer (1500 ms in Terminal.jsx).
+%%say
+We use polling: the browser asks again every 2 seconds with `setTimeout`. WebSockets would push data instead, but polling is simpler, works through the Vercel proxy, and recovers by itself after a network error.
+
+%%recipe f9-temp-warning | Warn when the GPU is too hot
+%%feature F9
+%%layers Frontend
+%%ask temperature alert; warning; GPU hot; threshold; color by value; VRAM almost full
+%%what
+A warning above 75 °C, and a red bar when a gauge is above 90%.
+%%file frontend/src/features/jobs/StudioPanels.jsx
+%%step Show the warning
+%%find
+          <Gauge title="GPU usage" value={sample.gpu_util_pct} />
+%%before
+          {sample.gpu_temp_c >= HOT_C && <Alert kind="warn">The GPU is hot: {number.format(sample.gpu_temp_c)}°C (limit {HOT_C}°C).</Alert>}
+%%step Choose the limit
+%%find
+const amount = value => value == null ? '—' : bdt(value)
+%%after
+const HOT_C = 75
+%%step Turn a full bar red
+%%find
+      <div className="meter" aria-hidden="true">
+%%replace
+      <div className={'meter' + (usage > 90 ? ' err' : usage > 75 ? ' warn' : '')} aria-hidden="true">
+%%page /jobs/5 | 2 | Node telemetry ; GPU temperature
+%%js
+await until(() => text().includes('°C')); const old = window.fetch; window.fetch = async (u, o) => { const r = await old(u, o); if (!String(u).endsWith('/studio')) return r; const d = await r.json(); d.telemetry.gpu_temp_c = 88; d.telemetry.gpu_util_pct = 95; return new Response(JSON.stringify(d), { status: 200 }) }; await until(() => text().includes('The GPU is hot: 88°C') && document.querySelector('.gauge .meter.err')); return true
+%%check
+The practice GPU is between 62 and 79 °C. Change `HOT_C` to 60 to see the warning immediately.
+
+%%recipe f9-telemetry-chart | Draw GPU temperature and usage over time
+%%feature F9
+%%layers API Backend Frontend
+%%ask telemetry history; GPU graph; temperature chart; usage over time; VRAM graph
+%%what
+A new endpoint returns the worker reports made during the job, and two charts show them. It reuses the chart of the Telemetry page.
+%%file backend/training_studio.py
+%%step Read the reports made during this job
+%%find
+def snapshot(db: Session, job: dict) -> dict:
+%%before
+def telemetry_history(db: Session, job: dict) -> list[dict]:
+    rental = db.get(Rental, job["rental_id"]) if job["rental_id"] else None
+    if not rental or not job["started_at"]:
+        return []
+    until = min(datetime.utcnow(), job["finished_at"] or datetime.max, rental.ends_at or datetime.max)
+    rows = (db.query(NodeTelemetry)
+            .filter(NodeTelemetry.node_id == rental.node_id, NodeTelemetry.reported_at.between(job["started_at"], until))
+            .order_by(NodeTelemetry.reported_at).all())
+    step = max(1, len(rows) // 200)                  # never send more than about 200 points
+    return [_sample(row) for row in rows[::step]]
+
+
+%%file backend/routers/jobs.py
+%%step Add the endpoint
+%%find
+@router.get("/{job_id}/logs", summary="Read captured process output in order")
+%%before
+@router.get("/{job_id}/telemetry", tags=["F9 · Training Studio"], summary="Worker reports made during my job")
+def job_telemetry(job_id: int, db: Session = Depends(get_db), user: User = Depends(require_researcher)):
+    return training_studio.telemetry_history(db, get_job(job_id, db, user))
+
+
+%%file frontend/src/features/jobs/TelemetryCharts.jsx
+%%step Create this new file
+%%new
+import { toDate } from '../../core/format'
+import LineChart from '../telemetry/LineChart'
+import { useSnapshot } from '../wallet/useSnapshot'
+
+export default function TelemetryCharts({ id, live }) {
+  const { data } = useSnapshot([`/jobs/${id}/telemetry`], live ? 10000 : 0)
+  const reports = data?.[0] || []
+  if (reports.length < 2) return null
+  const points = (key) => reports.map((r) => ({ t: toDate(r.at), v: r[key] }))
+  const span = { from: toDate(reports[0].at), to: toDate(reports[reports.length - 1].at) }
+  return (
+    <section className="panel">
+      <div className="panel-head"><h3>GPU during this job</h3></div>
+      <div className="panel-body stack">
+        <LineChart title="Temperature" unit="°C" yMax={100} points={points('gpu_temp_c')} {...span} />
+        <LineChart title="GPU usage" unit="%" yMax={100} points={points('gpu_util_pct')} {...span} />
+      </div>
+    </section>
+  )
+}
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Import it
+%%find
+import Terminal from './Terminal'
+%%after
+import TelemetryCharts from './TelemetryCharts'
+%%step Show it under the log
+%%find
+            <Terminal id={id} live={live} connected={!error} />
+%%after
+            <TelemetryCharts id={id} live={live} />
+%%test
+def test_it(client, db, project):
+    owner, other, agent, _, spec = project
+    jid = client.post("/jobs", headers=owner, json=spec).json()["id"]
+    url = f"/jobs/{jid}/telemetry"
+    assert client.get(url, headers=owner).json() == []
+    client.get(NEXT, headers=agent)
+    client.post("/agent/heartbeat", headers=agent, json=REPORT)
+    got = client.get(url, headers=owner).json()
+    assert len(got) == 1 and got[0]["gpu_temp_c"] == 40
+    assert client.get(url, headers=other).status_code == 404
+%%page /jobs/5 | 2 | GPU during this job ; Temperature
+%%js
+await until(() => document.querySelectorAll('.chart svg').length === 2); return true
+%%say
+Only reports between the job's start and end are returned, so a researcher cannot see what the node did for other people. Telemetry older than 24 hours is deleted (`prune` in node_health.py), so old jobs show no chart.
+
+%%recipe f9-file-size | Show the total size and search the saved files
+%%feature F9
+%%layers Frontend
+%%ask total file size; search files; filter outputs; number of files; checkpoints only
+%%what
+The results panel shows the total size and gets a search box.
+%%file frontend/src/features/jobs/StudioPanels.jsx
+%%step Remember the search text
+%%find
+  const [downloading, setDownloading] = useState(null)
+%%after
+  const [search, setSearch] = useState('')
+  const shown = files.filter(f => `${f.path} ${f.kind}`.toLowerCase().includes(search.trim().toLowerCase()))
+  const size = files.reduce((sum, f) => sum + f.size_bytes, 0)
+%%step Show the size and the box
+%%find
+        {problem && <Alert onClose={() => setProblem(null)}>{problem}</Alert>}
+%%before
+        {files.length > 0 && <div className="between" style={{ margin: '10px 0' }}>
+          <input type="search" className="input" placeholder="Search files…" aria-label="Search files" value={search} onChange={e => setSearch(e.target.value)} />
+          <b style={{ whiteSpace: 'nowrap' }}>{fileSize(size)} total</b>
+        </div>}
+%%step Use the filtered list
+%%find
+        {files.map(file => (
+%%replace
+        {shown.map(file => (
+%%page /jobs/1 | 2 | total ; outputs/model.pt
+%%js
+await type('[aria-label="Search files"]', 'epoch20'); await until(() => document.querySelectorAll('.studio-file').length === 1); return true
+
+%%recipe f9-time-warning | Warn when the rental is almost over
+%%feature F9
+%%layers Frontend
+%%ask rental ending soon; time warning; less than 10 minutes; reminder; expire
+%%what
+A warning when less than 10 minutes remain, next to the existing Extend rental button.
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Show the warning
+%%find
+      <Alert kind={job.status === 'failed' ? 'err' : 'info'}>{job.message}</Alert>
+%%before
+      <Alert kind="warn">{live && remaining > 0 && remaining < WARN_SECONDS
+        && `Only ${Math.ceil(remaining / 60)} minutes left. Extend the rental or your job will be interrupted.`}</Alert>
+%%step Choose the limit
+%%find
+const isLive = job => job?.status === 'running' || job?.status === 'queued'
+%%after
+const WARN_SECONDS = 10 * 60
+%%page /jobs/5 | 2 | live-resnet-demo
+%%js
+if (text().includes('minutes left')) return false; const old = window.fetch; window.fetch = async (u, o) => { const r = await old(u, o); if (!String(u).endsWith('/studio')) return r; const d = await r.json(); d.rental.ends_at = new Date(Date.parse(d.server_time + 'Z') + 290000).toISOString(); return new Response(JSON.stringify(d), { status: 200 }) }; await until(() => text().includes('Only 5 minutes left')); return true
+%%check
+Set `WARN_SECONDS` to `10 * 60 * 60` (10 hours) to see it immediately with the practice data.
+
+%%recipe f9-notify | Tell the user when the job finishes
+%%feature F9
+%%layers Frontend
+%%ask notification; job finished; alert when done; browser title; sound; popup
+%%what
+When a running job ends, a message appears and the browser tab title changes, so it is visible from another tab.
+%%file frontend/src/features/jobs/JobDetail.jsx
+%%step Import useRef
+%%find
+import { useCallback, useEffect, useState } from 'react'
+%%replace
+import { useCallback, useEffect, useRef, useState } from 'react'
+%%step Compare the old and the new status
+%%find
+  const refreshError = error && <Alert>
+%%before
+  const previous = useRef(null)
+  const status = data?.job.status
+  useEffect(() => {
+    if (previous.current === 'running' && status && status !== 'running') {
+      setNotice(`Your job has ended: ${status}.`)
+      document.title = `${status.toUpperCase()} · TensorGrid`
+    }
+    previous.current = status
+    return () => { document.title = 'TensorGrid' }
+  }, [status])
+%%page /jobs/5 | 2 | live-resnet-demo
+%%js
+click('Stop job'); await until(() => document.querySelector('.modal')); document.querySelector('.modal .btn-danger').click(); await until(() => text().includes('Your job has ended: stopped'), 25000); return document.title.startsWith('STOPPED')
+%%check
+With `demo_data.py --live` running, open `live-resnet-demo` and press Stop job. After about 5 seconds the message appears.
+%%say
+`useRef` keeps a value between renders without drawing the page again. Here it holds the previous status, so the code can notice the change from running to something else.

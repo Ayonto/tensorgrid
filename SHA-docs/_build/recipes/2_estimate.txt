@@ -1,0 +1,342 @@
+%%recipe f4-new-input | Add a new input to the estimator (dataset size)
+%%feature F4
+%%layers API Backend Frontend
+%%ask add field to estimate form; dataset size; number of epochs; number of GPUs; new input for AI; change what is sent to Gemini
+%%what
+A new optional box whose value is checked, sent to the API and added to the text that Gemini reads.
+%%file backend/schemas.py
+%%step Accept and check the value
+%%find
+    gradient_checkpointing: bool = False
+%%after
+    dataset_gb: float | None = Field(default=None, gt=0, le=100_000, description="Training data size in GB")
+%%file backend/routers/estimate.py
+%%step Tell Gemini about it
+%%find
+    if req.notes:
+%%before
+    if req.dataset_gb:
+        lines.append(f"Dataset size: {req.dataset_gb:g} GB (affects system RAM)")
+%%file frontend/src/features/marketplace/EstimateResources.jsx
+%%step Starting value
+%%find
+const BLANK = {
+%%after
+  dataset_gb: '',
+%%step Send it only if it is filled in
+%%find
+  return body
+%%before
+  if (f.dataset_gb !== '') body.dataset_gb = Number(f.dataset_gb)
+%%step Draw the input
+%%find
+              {field('batch_size', 'Batch size', num('batch_size', { min: 1, max: 4096, step: 1 }))}
+%%after
+              {field('dataset_gb', 'Dataset size (GB)', num('dataset_gb', { min: 0, step: 'any' }), 'Optional')}
+%%test
+def test_it(client, researcher, gemini):
+    sent = gemini(gemini_says(json.dumps(GOOD)))
+    assert client.post("/estimate", json={**PLAN, "dataset_gb": 150}, headers=researcher).status_code == 200
+    assert "Dataset size: 150 GB" in sent["body"]["contents"][0]["parts"][0]["text"]
+    assert client.post("/estimate", json={**PLAN, "dataset_gb": -1}, headers=researcher).status_code == 422
+%%page /marketplace | 2 | Estimate resources
+%%js
+click('Estimate resources'); await until(() => document.querySelector('#est-dataset_gb')); return true
+%%check
+Open Estimate resources. The new box is next to Batch size.
+%%say
+`_describe()` turns the checked form into plain text lines, which become the prompt. The instructions to the AI are separate, in `INSTRUCTIONS`.
+
+%%recipe f4-preset | Add a new preset (example model) button
+%%feature F4
+%%layers Frontend
+%%ask add preset; GPT-2; YOLO; example model; quick fill button
+%%what
+A button that fills the form for another known model.
+%%file frontend/src/features/marketplace/EstimateResources.jsx
+%%step Add one line to the list
+%%find
+const PRESETS = [
+%%after
+  { label: 'GPT-2', model_name: 'GPT-2 small', architecture: 'transformer', task: 'fine_tuning', parameters_millions: 124, sequence_length: 1024, batch_size: 8, precision: 'fp16' },
+%%page /marketplace | 2 | Estimate resources
+%%js
+click('Estimate resources'); await until(() => text().includes('GPT-2')); click('GPT-2'); await until(() => document.querySelector('#est-parameters_millions').value === '124'); return true
+%%check
+Click GPT-2. The form fills itself.
+
+%%recipe f4-headroom | Recommend 20% extra VRAM for safety
+%%feature F4
+%%layers API Backend Frontend
+%%ask safety margin; headroom; buffer; increase suggested VRAM; change calculation
+%%what
+If Gemini says 10 GB, the button suggests GPUs with at least 12 GB.
+%%file backend/routers/estimate.py
+%%step Choose the margin
+%%find
+MAX_RAM_GB = 8192
+%%after
+SAFETY_MARGIN = 1.2       # recommend 20% more VRAM than the estimate
+%%step Use it
+%%find
+            "suggested_min_vram_gb": max(1, math.ceil(result["vram_gb"]))}
+%%replace
+            "suggested_min_vram_gb": max(1, math.ceil(result["vram_gb"] * SAFETY_MARGIN))}
+%%file frontend/src/features/marketplace/EstimateResources.jsx
+%%step Explain it to the user
+%%find
+        Actual memory use depends on your code, framework version and data. Leave some headroom.
+%%replace
+        Actual memory use depends on your code, framework version and data. The suggested size includes 20% headroom.
+%%test
+def test_it(client, researcher, gemini):
+    gemini(gemini_says(json.dumps(GOOD)))
+    got = client.post("/estimate", json=PLAN, headers=researcher).json()
+    assert got["vram_gb"] == 11.4 and got["suggested_min_vram_gb"] == 14
+%%skiptests test_f4_estimate.py
+%%check
+Run an estimate. The button number is 20% above the VRAM number, rounded up. An old test expects the number without the margin, so that one test needs the new value.
+
+%%recipe f4-fallback | Use a formula when Gemini is not available
+%%feature F4
+%%layers Backend
+%%ask gemini not working; AI fails; offline; fallback; quota finished; without AI; manual formula; no internet
+%%what
+Instead of an error, the API calculates a simple estimate itself. This is also useful if the exam room has no internet or the free quota is used up.
+%%file backend/routers/estimate.py
+%%step Add the formula
+%%find
+@router.post("", response_model=EstimateOut, summary="Estimate VRAM and system RAM for a planned run (advisory)")
+%%before
+BYTES_PER_PARAMETER = {"fp32": 4, "fp16": 2, "bf16": 2, "int8": 1, "int4": 0.5}
+
+
+def formula_estimate(req: EstimateRequest) -> dict:
+    """Rough numbers without AI: weights + gradients + optimizer state + activations."""
+    weights = req.parameters_millions * BYTES_PER_PARAMETER[req.precision] / 1000      # GB
+    trainable = {"inference": 0, "lora": 0.02}.get(req.task, 1)
+    gradients = weights * trainable
+    optimizer = (req.parameters_millions * 8 / 1000 * trainable) if req.optimizer in ("adam", "adamw") else 0
+    size = (req.sequence_length or 0) / 512 or (req.image_size or 224) / 224
+    activations = weights * 0.05 * req.batch_size * size * (0.4 if req.gradient_checkpointing else 1)
+    parts = {"weights_gb": weights, "gradients_gb": gradients, "optimizer_gb": optimizer, "activations_gb": activations}
+    vram = sum(parts.values()) + 1                                                     # 1 GB for CUDA
+    return {"vram_gb": round(vram, 1), "system_ram_gb": round(max(8, weights * 2 + 4), 1),
+            "breakdown": {k: round(v, 1) for k, v in parts.items()}, "confidence": "low",
+            "assumptions": ["Calculated with a simple formula because the AI service was unavailable."]}
+
+
+%%step Use it when Gemini fails
+%%find
+    except EstimateUnavailable as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return {**result, "advisory": True, "model": config.GEMINI_MODEL,
+%%replace
+        source = config.GEMINI_MODEL
+    except EstimateUnavailable:
+        result, source = formula_estimate(payload), "formula"
+    return {**result, "advisory": True, "model": source,
+%%test
+def test_it(client, researcher, gemini):
+    gemini(requests.ConnectionError())
+    got = client.post("/estimate", json=PLAN, headers=researcher).json()
+    assert got["model"] == "formula" and got["vram_gb"] > 1 and got["confidence"] == "low"
+    gemini(gemini_says(json.dumps(GOOD)))
+    assert client.post("/estimate", json=PLAN, headers=researcher).json()["vram_gb"] == 11.4
+%%skiptests test_f4_estimate.py
+%%page /marketplace | 2 | Estimate resources
+%%js
+click('Estimate resources'); await until(() => text().includes('BERT-base')); click('BERT-base'); await sleep(200); click('Estimate'); await until(() => text().includes('simple formula'), 45000); return true
+%%check
+Empty `GEMINI_API_KEY` in the terminal (`$env:GEMINI_API_KEY=''`), restart the backend, and run an estimate. The old tests expect an error in this case, so they will fail after this change. That is expected.
+%%say
+Weights = parameters × bytes per parameter (fp16 is 2 bytes). Training also stores gradients (same size) and Adam keeps two extra fp32 values per parameter (8 bytes). Activations grow with the batch size.
+
+%%recipe f4-history | Save every estimate and show the history
+%%feature F4
+%%layers Database API Backend Frontend
+%%ask estimate history; save result; recent estimates; store AI answer; log; previous searches
+%%what
+Each successful estimate is stored. The popup shows your last 5.
+%%file backend/models.py
+%%step Create the table
+%%find
+class Rental(Base):
+%%before
+class EstimateRecord(Base):
+    """One saved answer of the resource estimator."""
+    __tablename__ = "estimate_records"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    model_name = Column(String(120), nullable=False)
+    batch_size = Column(Integer, nullable=False)
+    vram_gb = Column(Float, nullable=False)
+    system_ram_gb = Column(Float, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+%%file backend/routers/estimate.py
+%%step Import the database tools
+%%find
+import config
+from deps import get_current_user
+from models import User
+%%replace
+from sqlalchemy.orm import Session
+
+import config
+from database import get_db
+from deps import get_current_user
+from models import EstimateRecord, User
+%%step Add the history endpoint and open the database in the estimate function
+%%find
+@router.post("", response_model=EstimateOut, summary="Estimate VRAM and system RAM for a planned run (advisory)")
+def estimate(payload: EstimateRequest, _: User = Depends(get_current_user)):
+%%replace
+@router.get("/history", summary="My last 5 estimates")
+def history(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = (db.query(EstimateRecord).filter_by(user_id=user.id)
+            .order_by(EstimateRecord.created_at.desc(), EstimateRecord.id.desc()).limit(5).all())
+    return [{"id": r.id, "model_name": r.model_name, "batch_size": r.batch_size, "vram_gb": r.vram_gb,
+             "system_ram_gb": r.system_ram_gb, "created_at": r.created_at} for r in rows]
+
+
+@router.post("", response_model=EstimateOut, summary="Estimate VRAM and system RAM for a planned run (advisory)")
+def estimate(payload: EstimateRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+%%step Save the answer
+%%find
+    return {**result, "advisory": True, "model": config.GEMINI_MODEL,
+%%before
+    db.add(EstimateRecord(user_id=user.id, model_name=payload.model_name, batch_size=payload.batch_size,
+                          vram_gb=result["vram_gb"], system_ram_gb=result["system_ram_gb"]))
+    db.commit()
+%%file frontend/src/features/marketplace/EstimateResources.jsx
+%%step Import the loading hook and the date helper
+%%find
+import { Alert, Switch } from '../../core/ui'
+%%after
+import { useFetch } from '../../core/useFetch'
+import { timeAgo } from '../../core/format'
+%%step Load the history
+%%find
+  const [result, setResult] = useState(null)
+%%after
+  const past = useFetch('/estimate/history')
+%%step Reload it after a new estimate
+%%find
+      setResult(await api('/estimate', { method: 'POST', body: payload(f) }))
+%%after
+      past.reload()
+%%step Show the list above the buttons
+%%find
+            <div className="actions" style={{ marginTop: 4 }}>
+%%before
+            {past.data?.length > 0 && (
+              <div style={{ marginBottom: 12 }}>
+                <div className="section-title">My recent estimates</div>
+                {past.data.map((r) => (
+                  <div className="between" key={r.id} style={{ fontSize: 13 }}>
+                    <span>{r.model_name} · batch {r.batch_size}</span>
+                    <span className="muted">{gb(r.vram_gb)} VRAM · {timeAgo(r.created_at)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+%%test
+def test_it(client, researcher, gemini, make_user, login):
+    gemini(gemini_says(json.dumps(GOOD)))
+    for _ in range(6):
+        client.post("/estimate", json=PLAN, headers=researcher)
+    got = client.get("/estimate/history", headers=researcher).json()
+    assert len(got) == 5 and got[0]["model_name"] == "ResNet-50" and got[0]["vram_gb"] == 11.4
+    assert client.get("/estimate/history", headers=login(make_user("other@x.com"))).json() == []
+%%page /marketplace | 2 | Estimate resources
+%%js
+click('Estimate resources'); await until(() => text().includes('BERT-base')); return true
+%%check
+Restart the backend, run an estimate, press "Change inputs", and see the list.
+
+%%recipe f4-rate-limit | Limit how many estimates a user can run
+%%feature F4
+%%layers API Backend
+%%ask rate limit; too many requests; 5 per minute; protect API quota; 429
+%%what
+Each user can run 5 estimates per minute. The sixth gets a clear message.
+%%file backend/routers/estimate.py
+%%step Import the clock and keep a list per user
+%%find
+import json
+import math
+%%replace
+import json
+import math
+import time
+%%find
+NO_ESTIMATE = "No estimate could be produced"
+%%step Create the store
+%%after
+
+MAX_PER_MINUTE = 5
+_recent: dict[int, list[float]] = {}        # user id -> times of the last estimates
+
+
+def check_rate(user_id: int) -> None:
+    now = time.time()
+    _recent[user_id] = [t for t in _recent.get(user_id, []) if now - t < 60]
+    if len(_recent[user_id]) >= MAX_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="You can run 5 estimates per minute. Please wait a moment.")
+    _recent[user_id].append(now)
+%%step Call it first
+%%find
+def estimate(payload: EstimateRequest, _: User = Depends(get_current_user)):
+%%replace
+def estimate(payload: EstimateRequest, user: User = Depends(get_current_user)):
+    check_rate(user.id)
+%%test
+def test_it(client, researcher, gemini):
+    estimate._recent.clear()
+    gemini(gemini_says(json.dumps(GOOD)))
+    codes = [client.post("/estimate", json=PLAN, headers=researcher).status_code for _ in range(6)]
+    assert codes == [200] * 5 + [429]
+    estimate._recent.clear()
+%%skiptests test_f4_estimate.py
+%%check
+Press Estimate six times within a minute.
+%%say
+The times are kept in memory, so they are lost on restart and not shared between servers. With several servers I would use a database table or Redis. We run one worker, so this is enough.
+
+%%recipe f4-matching | Show how many GPUs fit, and the cheapest one
+%%feature F4
+%%layers Frontend
+%%ask matching GPUs; recommend a node; cheapest GPU for my model; link estimate with marketplace
+%%what
+The result also shows how many listed GPUs have enough VRAM and the cheapest one.
+%%file frontend/src/features/marketplace/EstimateResources.jsx
+%%step Import what is needed
+%%find
+import { Alert, Switch } from '../../core/ui'
+%%after
+import { bdt } from '../../core/format'
+import { useFetch } from '../../core/useFetch'
+%%step Load the GPUs that fit
+%%find
+  const total = Math.max(r.vram_gb, 0.1)
+%%after
+  const { data: fits } = useFetch(`/nodes?min_vram=${r.suggested_min_vram_gb}&sort=price_asc`)
+%%step Show the answer
+%%find
+      <p className="help" style={{ margin: '12px 0 0' }}>
+%%before
+      {fits && (
+        <Alert kind="info">
+          {fits.length ? <>{fits.length} listed GPUs fit. Cheapest: <b>{fits[0].gpu_model}</b> at {bdt(fits[0].hourly_rate)}/hr</> : 'No listed GPU has enough VRAM.'}
+        </Alert>
+      )}
+%%page /marketplace | 2 | Estimate resources
+%%mock
+/estimate => {"advisory":true,"vram_gb":20,"system_ram_gb":32,"suggested_min_vram_gb":20,"breakdown":{"weights_gb":1,"gradients_gb":1,"optimizer_gb":2,"activations_gb":15},"confidence":"medium","assumptions":["Test"],"model":"x"}
+%%js
+click('Estimate resources'); await until(() => text().includes('BERT-base')); click('BERT-base'); await sleep(200); click('Estimate'); await until(() => text().includes('listed GPUs fit') && text().includes('RTX 3090')); return true
+%%check
+Run an estimate. The blue box names the cheapest GPU that fits.
