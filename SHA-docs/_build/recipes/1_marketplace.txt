@@ -927,7 +927,7 @@ Restart the backend. The table `node_extras` is created at start. Everything els
 %%layers API Backend Frontend
 %%ask RAM to VRAM bottleneck validation; validation between two fields; cross field validation; business rule; custom error message
 %%what
-A node with less system RAM than VRAM slows training down. Your project proposal lists this "RAM-to-VRAM bottleneck validation", and it is not in the code yet.
+A node with less system RAM than VRAM slows training down. The first project proposal lists this "RAM-to-VRAM bottleneck validation". The SRS does not ask for it, and it is not in the code yet.
 %%file backend/schemas.py
 %%step Check new nodes
 %%find
@@ -1364,7 +1364,7 @@ Choose 48 GB, press F5, and the filter is still on.
 `useEffect` runs after every change of `f` and saves it. localStorage keeps text only, so the object is converted with `JSON.stringify`.
 
 %%recipe f1-verify-rules | Change what counts as "Verified"
-%%feature F1
+%%feature Verification
 %%layers Backend
 %%ask hardware verification rule; tolerance; ignore python version; mismatch; change matching; verification logic
 %%what
@@ -1392,7 +1392,7 @@ The result only changes after a new report from a real worker. Without one, show
 A GPU model must match exactly after cleaning the text (`_model` removes "NVIDIA", "GeForce", spaces and ™). Memory has a tolerance because drivers reserve some of it. Disk only needs to be at least what was promised.
 
 %%recipe f1-verify-cooldown | Limit how often Re-verify can be pressed
-%%feature F1
+%%feature Verification
 %%layers API Backend
 %%ask cooldown; rate limit button; once per minute; prevent spam; wait before trying again
 %%what

@@ -2,7 +2,7 @@
 
 [Index](../00%20INDEX.md) · F1 Marketplace and Nodes · API · Backend · Frontend
 
-A node with less system RAM than VRAM slows training down. Your project proposal lists this "RAM-to-VRAM bottleneck validation", and it is not in the code yet.
+A node with less system RAM than VRAM slows training down. The first project proposal lists this "RAM-to-VRAM bottleneck validation". The SRS does not ask for it, and it is not in the code yet.
 
 ## backend/schemas.py
 

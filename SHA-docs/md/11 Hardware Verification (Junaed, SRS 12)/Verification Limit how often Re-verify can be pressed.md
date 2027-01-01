@@ -1,6 +1,6 @@
 # Limit how often Re-verify can be pressed
 
-[Index](../00%20INDEX.md) · F1 Marketplace and Nodes · API · Backend
+[Index](../00%20INDEX.md) · Hardware Verification (Junaed, SRS 12) · API · Backend
 
 A host can ask for a new hardware check only once every 60 seconds.
 

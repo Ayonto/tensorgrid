@@ -7,6 +7,7 @@ Press `Ctrl+F` and type one or two words, for example `filter`, `chart`, `delete
 | Page | Changes | Search words |
 |---|---|---|
 | [Start here](1%20Start/Start%20here.md) | read only | begin how to use help method any question |
+| [My SRS requirements, point by point](1%20Start/My%20SRS%20requirements%20point%20by%20point.md) | read only | srs requirement functional point number where is it in the code 23301399 feature 1 4 8 9 proof traceability |
 | [How to answer any question](1%20Start/How%20to%20answer%20any%20question.md) | read only | unknown question plan steps layers think approach |
 | [Run the project locally](1%20Start/Run%20the%20project%20locally.md) | read only | start run localhost backend frontend database hosted tidb sqlite practice sign in login install |
 | [Checklist before the test](1%20Start/Checklist%20before%20the%20test.md) | read only | prepare before exam test day ready |
@@ -43,12 +44,13 @@ Press `Ctrl+F` and type one or two words, for example `filter`, `chart`, `delete
 | Page | Changes | Search words |
 |---|---|---|
 | [Viva: the whole project](4%20Viva/Viva%20-%20the%20whole%20project.md) | read only | viva question explain architecture stack why react fastapi tidb security authentication token cors |
-| [Viva: F1 Marketplace, Nodes, Verification](4%20Viva/Viva%20-%20F1%20Marketplace%20Nodes%20Verification.md) | read only | viva f1 node marketplace verification reliability question explain |
+| [Viva: F1 Marketplace and Nodes](4%20Viva/Viva%20-%20F1%20Marketplace%20and%20Nodes.md) | read only | viva f1 node marketplace reliability filter key question explain |
 | [Viva: F4 AI Resource Estimation](4%20Viva/Viva%20-%20F4%20AI%20Resource%20Estimation.md) | read only | viva f4 gemini ai estimate vram prompt question explain |
 | [Viva: F8 Job Submission](4%20Viva/Viva%20-%20F8%20Job%20Submission.md) | read only | viva f8 job submission validation status launch stop question explain |
 | [Viva: F9 Training Studio](4%20Viva/Viva%20-%20F9%20Training%20Studio.md) | read only | viva f9 studio terminal logs live polling telemetry metrics question explain |
-| [Viva: Training Job Queue](4%20Viva/Viva%20-%20Training%20Job%20Queue.md) | read only | viva queue fifo order pause priority question explain |
-| [Promised in the proposal, not in the code](4%20Viva/Promised%20in%20the%20proposal%20not%20in%20the%20code.md) | read only | missing not implemented proposal gap loss curve bottleneck likely question |
+| [Viva: Training Job Queue (Junaed, SRS 2)](4%20Viva/Viva%20-%20Training%20Job%20Queue%20Junaed%20SRS%202.md) | read only | viva queue fifo order pause priority question explain |
+| [Viva: Hardware Verification (Junaed, SRS 12)](4%20Viva/Viva%20-%20Hardware%20Verification%20Junaed%20SRS%2012.md) | read only | viva f12 how does hardware verification work verified mismatch pending badge question explain |
+| [In the first proposal, not in the SRS or the code](4%20Viva/In%20the%20first%20proposal%20not%20in%20the%20SRS%20or%20the%20code.md) | read only | missing not implemented proposal gap loss curve bottleneck likely question |
 
 ## F1 Marketplace and Nodes
 
@@ -79,8 +81,6 @@ Press `Ctrl+F` and type one or two words, for example `filter`, `chart`, `delete
 | [Change the price of all my nodes by a percentage](5%20F1%20Marketplace%20and%20Nodes/F1%20Change%20the%20price%20of%20all%20my%20nodes%20by%20a%20percentage.md) | API, Backend, Frontend | bulk update; update many rows; increase price by percent; discount all nodes; mass update |
 | [Show similar GPUs on the GPU page](5%20F1%20Marketplace%20and%20Nodes/F1%20Show%20similar%20GPUs%20on%20the%20GPU%20page.md) | Frontend | similar nodes; recommended; suggestions; related items; you may also like |
 | [Remember the filters after a refresh](5%20F1%20Marketplace%20and%20Nodes/F1%20Remember%20the%20filters%20after%20a%20refresh.md) | Frontend | keep filters after refresh; localStorage; save user preference; remember choice |
-| [Change what counts as "Verified"](5%20F1%20Marketplace%20and%20Nodes/F1%20Change%20what%20counts%20as%20Verified.md) | Backend | hardware verification rule; tolerance; ignore python version; mismatch; change matching; verification logic |
-| [Limit how often Re-verify can be pressed](5%20F1%20Marketplace%20and%20Nodes/F1%20Limit%20how%20often%20Re-verify%20can%20be%20pressed.md) | API, Backend | cooldown; rate limit button; once per minute; prevent spam; wait before trying again |
 
 ## F4 AI Estimation
 
@@ -111,48 +111,55 @@ Press `Ctrl+F` and type one or two words, for example `filter`, `chart`, `delete
 | [Stop a job automatically after N minutes](7%20F8%20Job%20Submission/F8%20Stop%20a%20job%20automatically%20after%20N%20minutes.md) | Database, API, Backend, Frontend | time limit; max runtime; auto stop; timeout; stop after minutes |
 | [Do not allow two open jobs with the same name](7%20F8%20Job%20Submission/F8%20Do%20not%20allow%20two%20open%20jobs%20with%20the%20same%20name.md) | API, Backend | duplicate name; unique job name; prevent duplicate; already exists; 409 conflict |
 
-## Job Queue
-
-| Page | Changes | Search words |
-|---|---|---|
-| [Limit the number of waiting jobs](8%20Job%20Queue/Queue%20Limit%20the%20number%20of%20waiting%20jobs.md) | API, Backend | maximum queue length; limit jobs; queue full; only 5 jobs; max waiting jobs |
-| [Add a "To top" button to the queue](8%20Job%20Queue/Queue%20Add%20a%20To%20top%20button%20to%20the%20queue.md) | Frontend | move to top; run next; priority; first in queue; reorder |
-| [Sort the whole queue (by name, or reverse)](8%20Job%20Queue/Queue%20Sort%20the%20whole%20queue%20by%20name%20or%20reverse.md) | Frontend | sort queue; reverse queue; alphabetical; order by name; shortest first |
-| [Remove all waiting jobs (Clear queue)](8%20Job%20Queue/Queue%20Remove%20all%20waiting%20jobs%20Clear%20queue.md) | API, Backend, Frontend | clear queue; empty queue; cancel all jobs; remove all |
-| [Add a "High priority" checkbox that puts a job first](8%20Job%20Queue/Queue%20Add%20a%20High%20priority%20checkbox%20that%20puts%20a%20job%20first.md) | API, Backend, Frontend | priority job; urgent; high priority checkbox; skip the queue; checkbox in form |
-| [Show how many jobs wait and for how long](8%20Job%20Queue/Queue%20Show%20how%20many%20jobs%20wait%20and%20for%20how%20long.md) | Frontend | queue length; waiting time; number of waiting jobs; queue information |
-
 ## F9 Training Studio
 
 | Page | Changes | Search words |
 |---|---|---|
-| [Draw the training-loss curve automatically](9%20F9%20Training%20Studio/F9%20Draw%20the%20training-loss%20curve%20automatically.md) | Frontend | loss chart; loss curve; training graph; plot loss; accuracy graph; chart; visualization; metrics history; line chart |
-| [Show a training progress bar and time left](9%20F9%20Training%20Studio/F9%20Show%20a%20training%20progress%20bar%20and%20time%20left.md) | Frontend | progress bar; epoch progress; percentage; ETA; estimated time remaining; how much is done |
-| [Show only errors or only output in the terminal](9%20F9%20Training%20Studio/F9%20Show%20only%20errors%20or%20only%20output%20in%20the%20terminal.md) | Frontend | filter log; only stderr; show errors; stdout; log level filter |
-| [Highlight errors and count them](9%20F9%20Training%20Studio/F9%20Highlight%20errors%20and%20count%20them.md) | Frontend | highlight error; red text; count errors; warning lines; color log |
-| [Add a "Copy log" button](9%20F9%20Training%20Studio/F9%20Add%20a%20Copy%20log%20button.md) | Frontend | copy logs; copy to clipboard; share log |
-| [Pause and resume the live updates](9%20F9%20Training%20Studio/F9%20Pause%20and%20resume%20the%20live%20updates.md) | Frontend | stop auto refresh; pause updates; polling interval; refresh every 5 seconds; change refresh rate; real time |
-| [Warn when the GPU is too hot](9%20F9%20Training%20Studio/F9%20Warn%20when%20the%20GPU%20is%20too%20hot.md) | Frontend | temperature alert; warning; GPU hot; threshold; color by value; VRAM almost full |
-| [Draw GPU temperature and usage over time](9%20F9%20Training%20Studio/F9%20Draw%20GPU%20temperature%20and%20usage%20over%20time.md) | API, Backend, Frontend | telemetry history; GPU graph; temperature chart; usage over time; VRAM graph |
-| [Show the total size and search the saved files](9%20F9%20Training%20Studio/F9%20Show%20the%20total%20size%20and%20search%20the%20saved%20files.md) | Frontend | total file size; search files; filter outputs; number of files; checkpoints only |
-| [Warn when the rental is almost over](9%20F9%20Training%20Studio/F9%20Warn%20when%20the%20rental%20is%20almost%20over.md) | Frontend | rental ending soon; time warning; less than 10 minutes; reminder; expire |
-| [Tell the user when the job finishes](9%20F9%20Training%20Studio/F9%20Tell%20the%20user%20when%20the%20job%20finishes.md) | Frontend | notification; job finished; alert when done; browser title; sound; popup |
+| [Draw the training-loss curve automatically](8%20F9%20Training%20Studio/F9%20Draw%20the%20training-loss%20curve%20automatically.md) | Frontend | loss chart; loss curve; training graph; plot loss; accuracy graph; chart; visualization; metrics history; line chart |
+| [Show a training progress bar and time left](8%20F9%20Training%20Studio/F9%20Show%20a%20training%20progress%20bar%20and%20time%20left.md) | Frontend | progress bar; epoch progress; percentage; ETA; estimated time remaining; how much is done |
+| [Show only errors or only output in the terminal](8%20F9%20Training%20Studio/F9%20Show%20only%20errors%20or%20only%20output%20in%20the%20terminal.md) | Frontend | filter log; only stderr; show errors; stdout; log level filter |
+| [Highlight errors and count them](8%20F9%20Training%20Studio/F9%20Highlight%20errors%20and%20count%20them.md) | Frontend | highlight error; red text; count errors; warning lines; color log |
+| [Add a "Copy log" button](8%20F9%20Training%20Studio/F9%20Add%20a%20Copy%20log%20button.md) | Frontend | copy logs; copy to clipboard; share log |
+| [Pause and resume the live updates](8%20F9%20Training%20Studio/F9%20Pause%20and%20resume%20the%20live%20updates.md) | Frontend | stop auto refresh; pause updates; polling interval; refresh every 5 seconds; change refresh rate; real time |
+| [Warn when the GPU is too hot](8%20F9%20Training%20Studio/F9%20Warn%20when%20the%20GPU%20is%20too%20hot.md) | Frontend | temperature alert; warning; GPU hot; threshold; color by value; VRAM almost full |
+| [Draw GPU temperature and usage over time](8%20F9%20Training%20Studio/F9%20Draw%20GPU%20temperature%20and%20usage%20over%20time.md) | API, Backend, Frontend | telemetry history; GPU graph; temperature chart; usage over time; VRAM graph |
+| [Show the total size and search the saved files](8%20F9%20Training%20Studio/F9%20Show%20the%20total%20size%20and%20search%20the%20saved%20files.md) | Frontend | total file size; search files; filter outputs; number of files; checkpoints only |
+| [Warn when the rental is almost over](8%20F9%20Training%20Studio/F9%20Warn%20when%20the%20rental%20is%20almost%20over.md) | Frontend | rental ending soon; time warning; less than 10 minutes; reminder; expire |
+| [Tell the user when the job finishes](8%20F9%20Training%20Studio/F9%20Tell%20the%20user%20when%20the%20job%20finishes.md) | Frontend | notification; job finished; alert when done; browser title; sound; popup |
 
 ## Any feature
 
 | Page | Changes | Search words |
 |---|---|---|
-| [Add a new API endpoint (path, query and body values)](10%20Any%20feature/Add%20a%20new%20API%20endpoint%20path%20query%20and%20body%20values.md) | API, Backend | create api; new route; new endpoint; GET request; POST request; path parameter; query parameter; request body; make an API |
-| [Add a new page with a tab in the top bar](10%20Any%20feature/Add%20a%20new%20page%20with%20a%20tab%20in%20the%20top%20bar.md) | Frontend | new page; add tab; navigation; menu; route; new screen; add link in navbar |
-| [Build a complete feature (table, API and page): create, read, update, delete](10%20Any%20feature/Build%20a%20complete%20feature%20table%20API%20and%20page%20-%20create%20read%20update%20delete.md) | Database, API, Backend, Frontend | CRUD; full feature; new module; create read update delete; todo; notes; announcements; feedback; from scratch; new feature; form and table |
-| [Add an admin-only page that lists every job](10%20Any%20feature/Add%20an%20admin-only%20page%20that%20lists%20every%20job.md) | API, Backend, Frontend | admin page; role based access; only admin; permission; admin jobs; all users jobs; access control; protect route; join tables |
-| [Change a status text or colour, or add a new status](10%20Any%20feature/Change%20a%20status%20text%20or%20colour%20or%20add%20a%20new%20status.md) | Frontend | change badge color; rename status; change text; status label; colour; online to available |
-| [Change the main colour, the font size or round corners](10%20Any%20feature/Change%20the%20main%20colour%20the%20font%20size%20or%20round%20corners.md) | Frontend | change color; theme; css; button color; font; style; background; design change |
-| [Add a dark mode button](10%20Any%20feature/Add%20a%20dark%20mode%20button.md) | Frontend | dark mode; theme toggle; night mode; light dark switch |
-| [Add tabs inside a page](10%20Any%20feature/Add%20tabs%20inside%20a%20page.md) | Frontend | tabs; switch view; sections; show hide; toggle content; conditional rendering |
-| [Draw a bar chart without a library](10%20Any%20feature/Draw%20a%20bar%20chart%20without%20a%20library.md) | Frontend | bar chart; graph; chart; price chart; visualization; statistics chart |
-| [Make a page refresh itself, or change how often](10%20Any%20feature/Make%20a%20page%20refresh%20itself%20or%20change%20how%20often.md) | Frontend | auto refresh; live update; refresh button; every 10 seconds; polling; setInterval; last updated |
-| [Copy any form control (dropdown, radio, checkbox, date, slider, file)](10%20Any%20feature/Copy%20any%20form%20control%20dropdown%20radio%20checkbox%20date%20slider%20file.md) | Frontend | dropdown; radio button; checkbox; date picker; text area; slider; file upload; form; input; validation; submit form; multi select; color picker; popup; modal |
-| [Change a text, title, button or placeholder](10%20Any%20feature/Change%20a%20text%20title%20button%20or%20placeholder.md) | Frontend | change text; rename button; change heading; change title; placeholder; rename tab; change label |
+| [Add a new API endpoint (path, query and body values)](9%20Any%20feature/Add%20a%20new%20API%20endpoint%20path%20query%20and%20body%20values.md) | API, Backend | create api; new route; new endpoint; GET request; POST request; path parameter; query parameter; request body; make an API |
+| [Add a new page with a tab in the top bar](9%20Any%20feature/Add%20a%20new%20page%20with%20a%20tab%20in%20the%20top%20bar.md) | Frontend | new page; add tab; navigation; menu; route; new screen; add link in navbar |
+| [Build a complete feature (table, API and page): create, read, update, delete](9%20Any%20feature/Build%20a%20complete%20feature%20table%20API%20and%20page%20-%20create%20read%20update%20delete.md) | Database, API, Backend, Frontend | CRUD; full feature; new module; create read update delete; todo; notes; announcements; feedback; from scratch; new feature; form and table |
+| [Add an admin-only page that lists every job](9%20Any%20feature/Add%20an%20admin-only%20page%20that%20lists%20every%20job.md) | API, Backend, Frontend | admin page; role based access; only admin; permission; admin jobs; all users jobs; access control; protect route; join tables |
+| [Change a status text or colour, or add a new status](9%20Any%20feature/Change%20a%20status%20text%20or%20colour%20or%20add%20a%20new%20status.md) | Frontend | change badge color; rename status; change text; status label; colour; online to available |
+| [Change the main colour, the font size or round corners](9%20Any%20feature/Change%20the%20main%20colour%20the%20font%20size%20or%20round%20corners.md) | Frontend | change color; theme; css; button color; font; style; background; design change |
+| [Add a dark mode button](9%20Any%20feature/Add%20a%20dark%20mode%20button.md) | Frontend | dark mode; theme toggle; night mode; light dark switch |
+| [Add tabs inside a page](9%20Any%20feature/Add%20tabs%20inside%20a%20page.md) | Frontend | tabs; switch view; sections; show hide; toggle content; conditional rendering |
+| [Draw a bar chart without a library](9%20Any%20feature/Draw%20a%20bar%20chart%20without%20a%20library.md) | Frontend | bar chart; graph; chart; price chart; visualization; statistics chart |
+| [Make a page refresh itself, or change how often](9%20Any%20feature/Make%20a%20page%20refresh%20itself%20or%20change%20how%20often.md) | Frontend | auto refresh; live update; refresh button; every 10 seconds; polling; setInterval; last updated |
+| [Copy any form control (dropdown, radio, checkbox, date, slider, file)](9%20Any%20feature/Copy%20any%20form%20control%20dropdown%20radio%20checkbox%20date%20slider%20file.md) | Frontend | dropdown; radio button; checkbox; date picker; text area; slider; file upload; form; input; validation; submit form; multi select; color picker; popup; modal |
+| [Change a text, title, button or placeholder](9%20Any%20feature/Change%20a%20text%20title%20button%20or%20placeholder.md) | Frontend | change text; rename button; change heading; change title; placeholder; rename tab; change label |
+
+## Job Queue (Junaed, SRS 2)
+
+| Page | Changes | Search words |
+|---|---|---|
+| [Limit the number of waiting jobs](10%20Job%20Queue%20%28Junaed%2C%20SRS%202%29/Queue%20Limit%20the%20number%20of%20waiting%20jobs.md) | API, Backend | maximum queue length; limit jobs; queue full; only 5 jobs; max waiting jobs |
+| [Add a "To top" button to the queue](10%20Job%20Queue%20%28Junaed%2C%20SRS%202%29/Queue%20Add%20a%20To%20top%20button%20to%20the%20queue.md) | Frontend | move to top; run next; priority; first in queue; reorder |
+| [Sort the whole queue (by name, or reverse)](10%20Job%20Queue%20%28Junaed%2C%20SRS%202%29/Queue%20Sort%20the%20whole%20queue%20by%20name%20or%20reverse.md) | Frontend | sort queue; reverse queue; alphabetical; order by name; shortest first |
+| [Remove all waiting jobs (Clear queue)](10%20Job%20Queue%20%28Junaed%2C%20SRS%202%29/Queue%20Remove%20all%20waiting%20jobs%20Clear%20queue.md) | API, Backend, Frontend | clear queue; empty queue; cancel all jobs; remove all |
+| [Add a "High priority" checkbox that puts a job first](10%20Job%20Queue%20%28Junaed%2C%20SRS%202%29/Queue%20Add%20a%20High%20priority%20checkbox%20that%20puts%20a%20job%20first.md) | API, Backend, Frontend | priority job; urgent; high priority checkbox; skip the queue; checkbox in form |
+| [Show how many jobs wait and for how long](10%20Job%20Queue%20%28Junaed%2C%20SRS%202%29/Queue%20Show%20how%20many%20jobs%20wait%20and%20for%20how%20long.md) | Frontend | queue length; waiting time; number of waiting jobs; queue information |
+
+## Hardware Verification (Junaed, SRS 12)
+
+| Page | Changes | Search words |
+|---|---|---|
+| [Change what counts as "Verified"](11%20Hardware%20Verification%20%28Junaed%2C%20SRS%2012%29/Verification%20Change%20what%20counts%20as%20Verified.md) | Backend | hardware verification rule; tolerance; ignore python version; mismatch; change matching; verification logic |
+| [Limit how often Re-verify can be pressed](11%20Hardware%20Verification%20%28Junaed%2C%20SRS%2012%29/Verification%20Limit%20how%20often%20Re-verify%20can%20be%20pressed.md) | API, Backend | cooldown; rate limit button; once per minute; prevent spam; wait before trying again |
 
 <!-- made by _build/build.py, edits here are lost -->

@@ -1,6 +1,6 @@
 # Add a "High priority" checkbox that puts a job first
 
-[Index](../00%20INDEX.md) · Job Queue · API · Backend · Frontend
+[Index](../00%20INDEX.md) · Job Queue (Junaed, SRS 2) · API · Backend · Frontend
 
 A checkbox in the New job form. A high-priority job enters at the front of the queue instead of the end.
 

@@ -1,6 +1,6 @@
 # Remove all waiting jobs (Clear queue)
 
-[Index](../00%20INDEX.md) · Job Queue · API · Backend · Frontend
+[Index](../00%20INDEX.md) · Job Queue (Junaed, SRS 2) · API · Backend · Frontend
 
 Stops every waiting job of the rental. The running job continues.
 

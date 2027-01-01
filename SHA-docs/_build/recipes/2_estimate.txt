@@ -102,6 +102,8 @@ Run an estimate. The button number is 20% above the VRAM number, rounded up. An 
 %%layers Backend
 %%ask gemini not working; AI fails; offline; fallback; quota finished; without AI; manual formula; no internet
 %%what
+**This goes against SRS 4.3**, which says to show no numbers when Gemini fails. Use it only if somebody asks for a backup, and say that it changes the requirement.
+
 Instead of an error, the API calculates a simple estimate itself. This is also useful if the exam room has no internet or the free quota is used up.
 %%file backend/routers/estimate.py
 %%step Add the formula

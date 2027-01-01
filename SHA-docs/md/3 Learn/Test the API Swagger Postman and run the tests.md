@@ -35,7 +35,7 @@ cd G:\Tensorgrid\backend
 python -m pytest tests/test_f1_nodes.py -q
 ```
 
-My test files: `test_f1_nodes.py`, `test_node_verification.py`, `test_f4_estimate.py`, `test_f8_jobs.py`, `test_f9_studio.py`, `test_job_queue.py`.
+My test files: `test_f1_nodes.py`, `test_f4_estimate.py`, `test_f8_jobs.py`, `test_f9_studio.py`. For the queue and the hardware check (Junaed): `test_job_queue.py`, `test_node_verification.py`.
 
 ## Write a test
 

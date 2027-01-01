@@ -38,6 +38,9 @@ Float cannot store 0.1 exactly. Small errors would add up.
 **Why UTC times?**
 Servers and users are in different time zones. We store UTC and show local time in the browser.
 
+**The SRS says SSLCommerz. Why do I see shurjoPay?**
+The wallet uses the shurjoPay Sandbox in the code. Payments are Mehedi's feature (SRS 7), so Mehedi can explain that choice. Both are test payments with no real money.
+
 **How did three people work together?**
 Each feature has its own router and its own frontend folder. `registry.js` finds the folders automatically, so we rarely edit the same file.
 

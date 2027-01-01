@@ -172,6 +172,9 @@ function search(query) {
     if (score) found.push({ p, score: score * (matched / asked.length) ** 1.5 })
   }
   found.sort((a, b) => b.score - a.score)
+  // a requirement number such as 8.3 opens the SRS page
+  const srs = /(^|\D)[1489]\.[1-6](\D|$)/.test(query) && INDEX.find((p) => p.id === 'srs' && allowed(p))
+  if (srs) return [srs, ...found.map((f) => f.p).filter((p) => p !== srs)].slice(0, 30)
   const top = found[0]?.score || 0
   return found.filter((f) => f.score > top * .12).slice(0, 30).map((f) => f.p)
 }
@@ -230,10 +233,10 @@ document.addEventListener('keydown', (e) => {
     links[chosen].scrollIntoView({ block: 'nearest' })
   }
 })
-for (const name of ['F1 Marketplace and Nodes', 'F4 AI Estimation', 'F8 Job Submission', 'F9 Training Studio', 'Job Queue', 'Viva', 'Database', 'API', 'Frontend']) {
+for (const name of ['F1 Marketplace and Nodes', 'F4 AI Estimation', 'F8 Job Submission', 'F9 Training Studio', 'Job Queue (Junaed, SRS 2)', 'Viva', 'Database', 'API', 'Frontend']) {
   const b = document.createElement('button')
   b.type = 'button'
-  b.textContent = name.replace(/^(F\d).*/, '$1').replace('Job Queue', 'Queue')
+  b.textContent = name.replace(/^(F\d).*/, '$1').replace(/^Job Queue.*/, 'Queue')
   b.title = name
   b.setAttribute('aria-pressed', 'false')
   b.onclick = () => {

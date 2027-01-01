@@ -1,5 +1,7 @@
 %%page start | Start here | Start | begin how to use help method any question
-This guide covers the features made by **Md. Shakibul Islam (23301399)**: Marketplace and Nodes (F1), AI Resource Estimation (F4), Job Submission (F8), Training Studio (F9) and the Training Job Queue.
+This guide covers the features made by **Md. Shakibul Islam (23301399)**: Marketplace and Nodes (F1), AI Resource Estimation (F4), Job Submission (F8) and Training Studio (F9). These are features 1, 4, 8 and 9 in the SRS: [[srs]].
+
+It also covers the Job Queue and Hardware Verification. The SRS gives those two to Junaed, but they work closely with my features.
 
 ## How to use it in the test
 
@@ -14,6 +16,7 @@ Each recipe was applied alone to a clean copy of the project on 1 January 2027 a
 | You need to… | Open |
 |---|---|
 | start the project | [[run]] |
+| find a requirement such as 8.3 | [[srs]] |
 | know which file to change | [[screen]] and [[features]] |
 | build something completely new | [[g-crud]] |
 | add one field to the GPU or job form | [[f1-field-column]], [[f8-form-field]] |
@@ -30,6 +33,74 @@ Each recipe was applied alone to a clean copy of the project on 1 January 2027 a
 - **Replace**: select the whole FIND text and paste over it.
 - Python uses spaces to understand blocks. Keep the spaces at the start of each line exactly as shown.
 - Every recipe starts from the original project. If you already applied another recipe that changed the same line, the FIND text may look different. Then keep both changes. Example: `const DEFAULTS = { …, minRam: '', python: '' }`.
+
+%%page srs | My SRS requirements, point by point | Start | srs requirement functional point number where is it in the code 23301399 feature 1 4 8 9 proof traceability
+The SRS gives me (23301399) four features: **1, 4, 8 and 9**. Each point below has its place in the code and the recipes that change it.
+
+Backend paths start with `backend/`, frontend paths with `frontend/src/features/`.
+
+## 1 · GPU Marketplace and Compute Node Management
+
+| Point | The system… | Where in the code | Recipes near it |
+|---|---|---|---|
+| **1.1** | lets a host register and update a node | `register_node`, `update_node` in `routers/nodes.py`; form `marketplace/NodeForm.jsx`; table `nodes` | [[f1-field-column]], [[f1-field-table]], [[f1-bulk-price]] |
+| **1.2** | checks the details; only the owner edits or removes | rules: `NodeCreate`, `NodeUpdate` in `schemas.py` and `validate` in `NodeForm.jsx`; owner: `node.host_id != host.id` gives 403 in `update_node`, `delete_node` | [[f1-change-limits]], [[f1-rule-ram-vram]], [[f1-max-nodes]] |
+| **1.3** | gives each node an API key and a status | `agent_api_key` in `register_node`, shown by `AgentKey` in `marketplace/MyNodes.jsx`; column `nodes.status` (available is stored as `online`), changed by the worker's reports | [[f1-new-key]], [[f1-pause-button]] |
+| **1.4** | shows nodes, price, host reputation and a detail page | `list_nodes`, `get_node`, `_host_reputation`; `marketplace/Marketplace.jsx` (`GpuCard`, `Reputation`), `marketplace/NodeDetail.jsx` | [[f1-card-info]], [[f1-compare]], [[f1-reviews]], [[f1-similar]] |
+| **1.5** | filters by VRAM and price, sorts by price or VRAM | `min_vram`, `max_price`, `SORTS` in `list_nodes`; the filter panel in `Marketplace.jsx` | [[f1-filter-ram]], [[f1-filter-min-price]], [[f1-sort]] |
+
+Questions and answers: [[viva-f1]]
+
+## 4 · AI Based Resource Estimation
+
+| Point | The system… | Where in the code | Recipes near it |
+|---|---|---|---|
+| **4.1** | takes model details and batch size, and checks them | `EstimateRequest` in `schemas.py`; `check` in `marketplace/EstimateResources.jsx` | [[f4-new-input]], [[f4-preset]] |
+| **4.2** | estimates VRAM and RAM with Gemini, as advice only | `ask_gemini`, `parse_estimate` in `routers/estimate.py`; the "Advisory estimate" badge in `Result` | [[f4-headroom]], [[f4-matching]], [[f4-history]] |
+| **4.3** | says clearly when there is no estimate, and shows no numbers | `EstimateUnavailable` in `routers/estimate.py`: 429 quota used up, 503 not reachable, 502 unusable answer | [[f4-rate-limit]] |
+
+Questions and answers: [[viva-f4]]
+
+## 8 · Job Submission and Training Execution
+
+| Point | The system… | Where in the code | Recipes near it |
+|---|---|---|---|
+| **8.1** | lets me choose one of my active rentals | `GET /jobs/rentals` (`job_rentals`) in `routers/jobs.py`; the rental list in `jobs/NewJob.jsx` | [[f8-form-field]] |
+| **8.2** | takes the run specification | `JobCreate` in `schemas.py`; `RunForm` in `NewJob.jsx`; table `jobs` | [[f8-form-field]], [[g-form-kit]] |
+| **8.3** | checks it, and that the rental has time left | `_validate` in `routers/jobs.py`; `validate_spec`, `time_left` in `job_execution.py` | [[f8-unique-name]], [[f8-limit-queue]] |
+| **8.4** | queues the job, gives it to the worker, tracks the status | `create_job` and `launch_job`; the worker asks `next_job` in `routers/telemetry.py`; `finish` in `job_execution.py` | [[f8-summary]], [[f8-sort-date]], [[g-badge]] |
+| **8.5** | prepares Python, installs dependencies, runs, saves logs and files | the worker program: `prepare` and `supervise` in `agent/execution.py`, `_execute` and `upload_results` in `agent/agent.py` | none, explain it with [[flow]] |
+| **8.6** | stops a job on request or when the rental ends, and saves files first | `stop_job`; `control` in `routers/telemetry.py` tells the worker to stop; `_execute` uploads the files before it reports the end | [[f8-max-runtime]] |
+
+Questions and answers: [[viva-f8]]
+
+## 9 · Active Training Studio and Results Management
+
+| Point | The system… | Where in the code | Recipes near it |
+|---|---|---|---|
+| **9.1** | shows live output and errors, status, time left and cost | `jobs/Terminal.jsx`, `job_logs`; `RentalSummary` in `jobs/StudioPanels.jsx`; `snapshot` and `_billing` in `training_studio.py` | [[f9-stream-filter]], [[f9-errors]], [[f9-progress]], [[f9-time-warning]] |
+| **9.2** | shows GPU, VRAM, CPU, RAM and temperature, and labels simulated values | `Telemetry` in `StudioPanels.jsx` (badge "Simulated"); `snapshot` reads `node_telemetry` | [[f9-telemetry-chart]], [[f9-temp-warning]] |
+| **9.3** | shows metrics only when the script prints them | `measurements` in `jobs/transcript.js`; no match means no metrics | [[f9-loss-chart]] |
+| **9.4** | lets me stop the job or extend the rental here | `act` in `jobs/JobDetail.jsx`; it calls `POST /jobs/{id}/stop` or `POST /rentals/{id}/extend` | [[f9-time-warning]], [[f8-max-runtime]] |
+| **9.5** | lists output files and checkpoints and saves them to Drive | `Results` in `StudioPanels.jsx`; table `job_outputs`; the worker uploads the files | [[f9-file-size]] |
+| **9.6** | keeps a history that I can open again | `jobs/MyJobs.jsx`, `list_jobs`; a finished job opens the same page `/jobs/1` with its logs and files | [[f8-sort-date]], [[f8-csv]], [[f8-rerun]] |
+
+Questions and answers: [[viva-f9]]
+
+## The other features
+
+| SRS | Feature | Member |
+|---|---|---|
+| 2 | Training Job Queue | Junaed (23301371) |
+| 3 | Workspace isolation | Mehedi (23301352) |
+| 5 | Worker agent and telemetry | Mehedi |
+| 6 | Workspaces and Google Drive | Junaed |
+| 7 | Wallet, escrow and billing | Mehedi |
+| 10 | Reliability and recovery | Junaed |
+| 11 | Rentals and fixed pricing | Mehedi |
+| 12 | Hardware verification | Junaed |
+
+This guide still has recipes and answers for 2 and 12, in case they come up.
 
 %%page method | How to answer any question | Start | unknown question plan steps layers think approach
 ## The five questions to ask
@@ -242,20 +313,30 @@ Useful: `console.log(data)` in the component prints the value in the Console. `p
 %%page features | My features: files, API and tables | Map | which file feature list f1 f4 f8 f9 queue owner who made my work
 | Feature | Backend | Frontend | Main tables |
 |---|---|---|---|
-| **F1** Marketplace, Nodes, Hardware verification | `routers/nodes.py`, `verification.py` | `features/marketplace/` Marketplace, NodeDetail, MyNodes, NodeForm, HardwareVerification, WorkerSetup | `nodes`, `node_verifications`, `node_training_disks`, `node_booking_policies` |
+| **F1** Marketplace and Nodes | `routers/nodes.py` | `features/marketplace/` Marketplace, NodeDetail, MyNodes, NodeForm | `nodes`, `node_training_disks`, `node_booking_policies` |
 | **F4** AI Resource Estimation | `routers/estimate.py` | `features/marketplace/EstimateResources.jsx` | none |
 | **F8** Job Submission | `routers/jobs.py`, `job_execution.py` | `features/jobs/` MyJobs, NewJob, JobDetail | `jobs`, `job_runs` |
 | **F9** Training Studio | `training_studio.py`, routes in `routers/jobs.py` | `features/jobs/` JobDetail, StudioPanels, Terminal, `transcript.js` | `job_logs`, `job_outputs`, `node_telemetry` |
-| **Queue** Training Job Queue | `job_queue.py`, `/jobs/queues` routes in `routers/jobs.py` | `features/jobs/JobQueue.jsx` | `rental_queues`, `job_queue_entries` |
 
 Backend paths start with `backend/`, frontend paths with `frontend/src/`.
 
 ## Made by my team members
 
-If a question is about one of these, say so. My features only use them.
+The numbers are from the SRS. If a question is about one of these, say so. My features only use them.
 
-- **Mehedi (Member 2)**: F3 workspace isolation, F5 worker agent and telemetry, F7 wallet and billing, F11 rentals and pricing. The endpoints that the worker calls to fetch and finish jobs (`/agent/jobs/…`) are in Mehedi's `routers/telemetry.py`.
-- **Junaed (Member 3)**: F2 accounts and roles, F6 Google Drive workspaces, F10 recovery, F12 administration.
+- **Mehedi (Member 2)**: 3 workspace isolation, 5 worker agent and telemetry, 7 wallet and billing, 11 rentals and pricing. The endpoints that the worker calls to fetch and finish jobs (`/agent/jobs/…`) are in Mehedi's `routers/telemetry.py`.
+- **Junaed (Member 3)**: 2 training job queue, 6 Google Drive workspaces, 10 reliability and recovery, 12 hardware verification.
+
+Two of Junaed's features are close to mine, so this guide has recipes for them too:
+
+| Feature | Backend | Frontend | Main tables |
+|---|---|---|---|
+| **2** Training Job Queue | `job_queue.py`, `/jobs/queues` routes in `routers/jobs.py` | `features/jobs/JobQueue.jsx` | `rental_queues`, `job_queue_entries` |
+| **12** Hardware Verification | `verification.py`, `/verification` routes in `routers/nodes.py` | `features/marketplace/` HardwareVerification, WorkerSetup | `node_verifications` |
+
+Git shows my commits in these files too.
+
+**Old numbers in the code:** some comments still use our first feature list, where F2 was accounts and roles and F12 was administration. In the SRS, sign-in, accounts and admin pages are not separate features.
 
 ## Shared files
 
@@ -286,10 +367,10 @@ Quickest way: press `Ctrl+Shift+F` in VS Code and search for a word you see on t
 | · price and rent box | NodeDetail; booking itself is `rentals/Booking.jsx` (Mehedi) | |
 | My Nodes (`/host/nodes`) | `marketplace/MyNodes.jsx` | `GET /nodes/mine` |
 | Register / Edit node | `marketplace/NodeForm.jsx` | `POST /nodes`, `PUT /nodes/1` |
-| Hardware check | `marketplace/HardwareVerification.jsx` | `GET /nodes/1/verification` |
+| Hardware check (Junaed) | `marketplace/HardwareVerification.jsx` | `GET /nodes/1/verification` |
 | My Jobs (`/jobs`) | `jobs/MyJobs.jsx` | `GET /jobs` |
 | New job (`/jobs/new`) | `jobs/NewJob.jsx` | `GET /jobs/rentals`, `POST /jobs` |
-| Job queue (`/jobs/queue`) | `jobs/JobQueue.jsx` | `GET /jobs/queues/1` |
+| Job queue (`/jobs/queue`, Junaed) | `jobs/JobQueue.jsx` | `GET /jobs/queues/1` |
 | Training studio, results, draft (`/jobs/1`) | `jobs/JobDetail.jsx` | `GET /jobs/1/studio` |
 | · four number cards, telemetry, saved files | `jobs/StudioPanels.jsx` (`RentalSummary`, `Telemetry`, `Results`) | |
 | · live terminal | `jobs/Terminal.jsx` | `GET /jobs/1/logs` |
@@ -347,9 +428,9 @@ Open http://localhost:8000/docs to try them. How to sign in there: [[test-api]].
 | `POST /nodes` | host | register a GPU, creates the key |
 | `PUT /nodes/{id}` | owner | change some fields |
 | `DELETE /nodes/{id}` | owner | remove; 409 while rented |
-| `GET /nodes/{id}/verification` | owner | hardware check and history |
-| `POST /nodes/{id}/verification` | owner | ask for a new check |
-| `GET /nodes/worker-agent.zip` | host | download the worker program |
+| `GET /nodes/{id}/verification` | owner | hardware check and history (Junaed, SRS 12) |
+| `POST /nodes/{id}/verification` | owner | ask for a new check (Junaed, SRS 12) |
+| `GET /nodes/worker-agent.zip` | host | download the worker program (Junaed, SRS 12) |
 
 ## F4 · `backend/routers/estimate.py`
 
@@ -357,7 +438,7 @@ Open http://localhost:8000/docs to try them. How to sign in there: [[test-api]].
 |---|---|---|
 | `POST /estimate` | signed in | asks Gemini for VRAM and RAM |
 
-## F8, F9 and Queue · `backend/routers/jobs.py`
+## F8, F9 and Junaed's Queue · `backend/routers/jobs.py`
 
 | Method and path | What it does |
 |---|---|
@@ -826,7 +907,7 @@ cd G:\Tensorgrid\backend
 python -m pytest tests/test_f1_nodes.py -q
 ```
 
-My test files: `test_f1_nodes.py`, `test_node_verification.py`, `test_f4_estimate.py`, `test_f8_jobs.py`, `test_f9_studio.py`, `test_job_queue.py`.
+My test files: `test_f1_nodes.py`, `test_f4_estimate.py`, `test_f8_jobs.py`, `test_f9_studio.py`. For the queue and the hardware check (Junaed): `test_job_queue.py`, `test_node_verification.py`.
 
 ## Write a test
 
@@ -886,10 +967,13 @@ Float cannot store 0.1 exactly. Small errors would add up.
 **Why UTC times?**
 Servers and users are in different time zones. We store UTC and show local time in the browser.
 
+**The SRS says SSLCommerz. Why do I see shurjoPay?**
+The wallet uses the shurjoPay Sandbox in the code. Payments are Mehedi's feature (SRS 7), so Mehedi can explain that choice. Both are test payments with no real money.
+
 **How did three people work together?**
 Each feature has its own router and its own frontend folder. `registry.js` finds the folders automatically, so we rarely edit the same file.
 
-%%page viva-f1 | Viva: F1 Marketplace, Nodes, Verification | Viva | viva f1 node marketplace verification reliability question explain
+%%page viva-f1 | Viva: F1 Marketplace and Nodes | Viva | viva f1 node marketplace reliability filter key question explain
 **Show the path of a filter.**
 Typing changes the state `f` in `Marketplace.jsx` → a new address `/nodes?min_vram=16` → `list_nodes` in `nodes.py` adds `.filter(Node.vram_gb >= min_vram)` → the JSON list is drawn as cards.
 
@@ -901,18 +985,6 @@ It becomes online after the first report from the worker program on that PC.
 
 **What is the agent key for?**
 It identifies the node. The worker sends it in `X-Agent-Key`. Only the owner sees it, because `NodePublic` has no key field and `NodeOwner` has.
-
-**How does hardware verification work?**
-The worker reports the real GPU, memory, CPU, Python versions and free disk. `verify_report` compares them with the host's form. The result is `pending`, `verified` or `mismatch`, with a list of wrong fields. A new rental needs a verified node.
-
-**Why not compare the GPU names directly?**
-The driver says "NVIDIA GeForce RTX 4090", the host writes "RTX 4090". `_model` removes the brand, symbols and spaces. It keeps endings such as Ti and SUPER, because those are different cards.
-
-**What if the host edits the hardware later?**
-`update_node` compares the values before and after. If they changed, the node goes back to `pending`.
-
-**Can a host cheat the verification?**
-Partly. The host controls the PC and could change the worker. It finds mistakes and simple lies, not a skilled attacker.
 
 **What happens when a node is deleted?**
 With requested or active rentals: 409. With history: the row stays with status `removed` and the key is deleted, because old bills point to it (soft delete). Otherwise the row is deleted.
@@ -1008,7 +1080,9 @@ While the rental runs it is an estimate: full minutes up to the last valid repor
 **Why is old telemetry hidden?**
 A node can have another renter before or after. The query returns only reports made during this job.
 
-%%page viva-queue | Viva: Training Job Queue | Viva | viva queue fifo order pause priority question explain
+%%page viva-queue | Viva: Training Job Queue (Junaed, SRS 2) | Viva | viva queue fifo order pause priority question explain
+The SRS gives this feature to Junaed. My job submission (8.4) puts each accepted job into it.
+
 **What is the queue for?**
 One rental runs one job at a time. The others wait and start automatically, so paid time is not wasted between jobs.
 
@@ -1033,14 +1107,29 @@ They become `interrupted`, and the researcher gets one notice.
 **Why are the queue settings in another table?**
 Most rentals use the defaults. A row is created only when something is changed.
 
-%%page not-built | Promised in the proposal, not in the code | Viva | missing not implemented proposal gap loss curve bottleneck likely question
-Two items in our project proposal belong to my features but are not in the submitted code. They are likely questions.
+%%page viva-verification | Viva: Hardware Verification (Junaed, SRS 12) | Viva | viva f12 how does hardware verification work verified mismatch pending badge question explain
+The SRS gives this feature to Junaed. It decides if one of my nodes can be rented, so I should be able to explain it.
+
+**How does hardware verification work?**
+The worker reports the real GPU, memory, CPU, Python versions and free disk. `verify_report` compares them with the host's form. The result is `pending`, `verified` or `mismatch`, with a list of wrong fields. A new rental needs a verified node.
+
+**Why not compare the GPU names directly?**
+The driver says "NVIDIA GeForce RTX 4090", the host writes "RTX 4090". `_model` removes the brand, symbols and spaces. It keeps endings such as Ti and SUPER, because those are different cards.
+
+**What if the host edits the hardware later?**
+`update_node` compares the values before and after. If they changed, the node goes back to `pending`.
+
+**Can a host cheat the verification?**
+Partly. The host controls the PC and could change the worker. It finds mistakes and simple lies, not a skilled attacker.
+
+%%page not-built | In the first proposal, not in the SRS or the code | Viva | missing not implemented proposal gap loss curve bottleneck likely question
+Our first project proposal names two things for my features that are not in the code. **The SRS does not ask for them**, so nothing is missing, but they are good "add this" questions.
 
 | Proposal | Now | Recipe |
 |---|---|---|
 | F9: training-loss curve drawn automatically | only the latest values are shown | [[f9-loss-chart]] |
 | F1: RAM-to-VRAM bottleneck validation | RAM and VRAM are checked separately, not against each other | [[f1-rule-ram-vram]] |
 
-If someone asks, say it directly: "The studio parses the metrics but shows only the latest value. I can add the history and draw the curve." Then do it.
+If someone asks, say it directly: "The SRS asks for metrics such as the loss value (9.3), and the studio shows them. It parses the metrics but shows only the latest value. I can add the history and draw the curve." Then do it.
 
 Practise both until you can do them without reading every line.

@@ -154,7 +154,7 @@ export default function JobNote({ id }) {
       <div className="section-title" style={{ margin: 0 }}>My note</div>
       <Alert>{error || problem}</Alert>
       <textarea className="input" rows={3} maxLength={1000} aria-label="Job note" placeholder="What did you change in this run?"
-        value={text} onChange={(e) => setText(e.target.value)} />
+        value={text} disabled={!data} onChange={(e) => setText(e.target.value)} />
       <div className="between">
         <small className="muted">{data?.updated_at ? `Saved ${timeAgo(data.updated_at)}` : 'Not saved yet'}</small>
         <button className="btn btn-outline btn-sm" disabled={!data || text === data.text} onClick={save}>Save note</button>

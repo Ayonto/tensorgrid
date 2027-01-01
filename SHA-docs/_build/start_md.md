@@ -1,4 +1,4 @@
-This guide covers the features made by **Md. Shakibul Islam (23301399)**: Marketplace and Nodes (F1), AI Resource Estimation (F4), Job Submission (F8), Training Studio (F9) and the Training Job Queue. It has the same content as `SHA-docs/index.html`.
+This guide covers the features made by **Md. Shakibul Islam (23301399)**: Marketplace and Nodes (F1), AI Resource Estimation (F4), Job Submission (F8) and Training Studio (F9). These are features 1, 4, 8 and 9 in the SRS: [[srs]]. It also covers the Job Queue and Hardware Verification, which the SRS gives to Junaed. It has the same content as `SHA-docs/index.html`.
 
 ## How to find something
 

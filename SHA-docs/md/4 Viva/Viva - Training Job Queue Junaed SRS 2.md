@@ -1,6 +1,8 @@
-# Viva: Training Job Queue
+# Viva: Training Job Queue (Junaed, SRS 2)
 
 [Index](../00%20INDEX.md) · Viva
+
+The SRS gives this feature to Junaed. My job submission (8.4) puts each accepted job into it.
 
 **What is the queue for?**
 One rental runs one job at a time. The others wait and start automatically, so paid time is not wasted between jobs.

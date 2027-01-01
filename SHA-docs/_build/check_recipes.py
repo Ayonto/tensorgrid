@@ -19,8 +19,9 @@ ENV = {**os.environ, "DATABASE_URL": "sqlite:///./practice.db", "DB_SSL": "false
        "GEMINI_API_KEY": "", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
 TESTS = {"F1": "test_f1_nodes test_node_verification test_f11_rentals", "F4": "test_f4_estimate",
          "F8": "test_f8_jobs test_f9_studio test_job_queue test_rental_jobs", "F9": "test_f9_studio test_f8_jobs",
-         "Queue": "test_f8_jobs test_job_queue test_rental_jobs", "General": "test_f1_nodes test_f8_jobs test_f9_studio"}
-NAMES = {"F1": ["test_f1_nodes"], "F4": ["test_f4_estimate"], "General": ["test_f1_nodes", "test_f8_jobs"]}
+         "Queue": "test_f8_jobs test_job_queue test_rental_jobs", "Verification": "test_f1_nodes test_node_verification test_f11_rentals",
+         "General": "test_f1_nodes test_f8_jobs test_f9_studio"}
+NAMES = {"F1": ["test_f1_nodes"], "Verification": ["test_f1_nodes"], "F4": ["test_f4_estimate"], "General": ["test_f1_nodes", "test_f8_jobs"]}
 
 
 def sh(args, cwd, timeout=240, **kw):

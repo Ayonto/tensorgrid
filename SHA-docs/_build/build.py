@@ -9,7 +9,8 @@ import recipes as R
 
 ROOT = R.HERE.parent.parent
 GROUPS = {"F1": "F1 Marketplace and Nodes", "F4": "F4 AI Estimation", "F8": "F8 Job Submission",
-          "F9": "F9 Training Studio", "Queue": "Job Queue", "General": "Any feature"}
+          "F9": "F9 Training Studio", "General": "Any feature", "Queue": "Job Queue (Junaed, SRS 2)",
+          "Verification": "Hardware Verification (Junaed, SRS 12)"}
 MINE = ["nodes", "node_verifications", "node_training_disks", "node_booking_policies", "jobs", "job_runs", "job_logs",
         "job_outputs", "rental_queues", "job_queue_entries", "rentals", "node_telemetry", "users"]
 problems = []
@@ -37,7 +38,7 @@ for block in re.split(r"(?m)^%%page ", (R.HERE / "guide.md").read_text(encoding=
     head, body = block.split("\n", 1)
     pid, title, group, words = [x.strip() for x in head.split("|")]
     pages.append(dict(id=pid, title=title, group=group, words=words, body=body))
-rs = R.load()
+rs = sorted(R.load(), key=lambda r: list(GROUPS).index(r["feature"]))     # my features first
 for p in pages + rs:
     if p["id"] in titles:
         problems.append("Two pages are called " + p["id"])

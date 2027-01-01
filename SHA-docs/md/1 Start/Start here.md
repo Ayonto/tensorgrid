@@ -2,7 +2,7 @@
 
 [Index](../00%20INDEX.md) · Start
 
-This guide covers the features made by **Md. Shakibul Islam (23301399)**: Marketplace and Nodes (F1), AI Resource Estimation (F4), Job Submission (F8), Training Studio (F9) and the Training Job Queue. It has the same content as `SHA-docs/index.html`.
+This guide covers the features made by **Md. Shakibul Islam (23301399)**: Marketplace and Nodes (F1), AI Resource Estimation (F4), Job Submission (F8) and Training Studio (F9). These are features 1, 4, 8 and 9 in the SRS: [My SRS requirements, point by point](../1%20Start/My%20SRS%20requirements%20point%20by%20point.md). It also covers the Job Queue and Hardware Verification, which the SRS gives to Junaed. It has the same content as `SHA-docs/index.html`.
 
 ## How to find something
 
@@ -27,8 +27,9 @@ Each recipe was applied alone to a clean copy of the project on 1 January 2027 a
 | You need to… | Open |
 |---|---|
 | start the project | [Run the project locally](../1%20Start/Run%20the%20project%20locally.md) |
+| find a requirement such as 8.3 | [My SRS requirements, point by point](../1%20Start/My%20SRS%20requirements%20point%20by%20point.md) |
 | know which file to change | [Where is this on the screen?](../2%20Map/Where%20is%20this%20on%20the%20screen.md) and [My features: files, API and tables](../2%20Map/My%20features%20-%20files%20API%20and%20tables.md) |
-| build something completely new | [Build a complete feature (table, API and page): create, read, update, delete](../10%20Any%20feature/Build%20a%20complete%20feature%20table%20API%20and%20page%20-%20create%20read%20update%20delete.md) |
+| build something completely new | [Build a complete feature (table, API and page): create, read, update, delete](../9%20Any%20feature/Build%20a%20complete%20feature%20table%20API%20and%20page%20-%20create%20read%20update%20delete.md) |
 | add one field to the GPU or job form | [Add a new field to a GPU (Location), new column](../5%20F1%20Marketplace%20and%20Nodes/F1%20Add%20a%20new%20field%20to%20a%20GPU%20Location%20new%20column.md), [Add a field to the New job form (Description), new column](../7%20F8%20Job%20Submission/F8%20Add%20a%20field%20to%20the%20New%20job%20form%20Description%20new%20column.md) |
 | understand React code | [React for beginners, with this project](../3%20Learn/React%20for%20beginners%20with%20this%20project.md), [JavaScript cheat sheet](../3%20Learn/JavaScript%20cheat%20sheet.md) |
 | fix a red error | [Common errors and how to fix them](../1%20Start/Common%20errors%20and%20how%20to%20fix%20them.md) |

@@ -1,6 +1,6 @@
 # Change what counts as "Verified"
 
-[Index](../00%20INDEX.md) · F1 Marketplace and Nodes · Backend
+[Index](../00%20INDEX.md) · Hardware Verification (Junaed, SRS 12) · Backend
 
 Verification compares the host's form with the worker's report, field by field. This example accepts 10% memory difference and no longer checks Python versions.
 

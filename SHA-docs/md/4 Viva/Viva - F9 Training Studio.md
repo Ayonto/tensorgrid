@@ -21,7 +21,7 @@ Job id and sequence number are the primary key, so a repeat is recognised and no
 `transcript.js` uses a regular expression for known names such as `loss`, `val_loss` and `accuracy` followed by a number. It reads only the training output, not the pip installation.
 
 **Is there a loss chart?**
-In the submitted version the page shows the latest values only. [Draw the training-loss curve automatically](../9%20F9%20Training%20Studio/F9%20Draw%20the%20training-loss%20curve%20automatically.md) adds the curve.
+In the submitted version the page shows the latest values only. [Draw the training-loss curve automatically](../8%20F9%20Training%20Studio/F9%20Draw%20the%20training-loss%20curve%20automatically.md) adds the curve.
 
 **Is the cost final?**
 While the rental runs it is an estimate: full minutes up to the last valid report × the locked rate. At the end the billing feature (F7) gives the final amount.

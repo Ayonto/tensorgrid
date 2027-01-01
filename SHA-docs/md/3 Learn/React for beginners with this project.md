@@ -94,7 +94,7 @@ const save = async (e) => {
 return <form onSubmit={save}> … <button className="btn btn-primary">Save</button></form>
 ```
 
-Every control with its state: [Copy any form control (dropdown, radio, checkbox, date, slider, file)](../10%20Any%20feature/Copy%20any%20form%20control%20dropdown%20radio%20checkbox%20date%20slider%20file.md).
+Every control with its state: [Copy any form control (dropdown, radio, checkbox, date, slider, file)](../9%20Any%20feature/Copy%20any%20form%20control%20dropdown%20radio%20checkbox%20date%20slider%20file.md).
 
 ---
 

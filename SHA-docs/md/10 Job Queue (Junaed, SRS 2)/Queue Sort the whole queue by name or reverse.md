@@ -1,6 +1,6 @@
 # Sort the whole queue (by name, or reverse)
 
-[Index](../00%20INDEX.md) · Job Queue · Frontend
+[Index](../00%20INDEX.md) · Job Queue (Junaed, SRS 2) · Frontend
 
 Two buttons that send a new complete order to the existing API.
 

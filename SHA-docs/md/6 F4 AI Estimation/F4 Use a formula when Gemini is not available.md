@@ -2,6 +2,8 @@
 
 [Index](../00%20INDEX.md) · F4 AI Estimation · Backend
 
+**This goes against SRS 4.3**, which says to show no numbers when Gemini fails. Use it only if somebody asks for a backup, and say that it changes the requirement.
+
 Instead of an error, the API calculates a simple estimate itself. This is also useful if the exam room has no internet or the free quota is used up.
 
 ## backend/routers/estimate.py

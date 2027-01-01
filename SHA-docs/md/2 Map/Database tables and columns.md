@@ -197,7 +197,7 @@ All tables are classes in `backend/models.py`. These are the ones my features us
 - One **job** has many **log** pieces and **output** files, but one **run** and one **queue entry**.
 - A node has one current verification and many old ones.
 
-Create a new table: [Build a complete feature (table, API and page): create, read, update, delete](../10%20Any%20feature/Build%20a%20complete%20feature%20table%20API%20and%20page%20-%20create%20read%20update%20delete.md). Add a column: [Add a new field to a GPU (Location), new column](../5%20F1%20Marketplace%20and%20Nodes/F1%20Add%20a%20new%20field%20to%20a%20GPU%20Location%20new%20column.md). Look at the data: [See and change data with SQL](../2%20Map/See%20and%20change%20data%20with%20SQL.md).
+Create a new table: [Build a complete feature (table, API and page): create, read, update, delete](../9%20Any%20feature/Build%20a%20complete%20feature%20table%20API%20and%20page%20-%20create%20read%20update%20delete.md). Add a column: [Add a new field to a GPU (Location), new column](../5%20F1%20Marketplace%20and%20Nodes/F1%20Add%20a%20new%20field%20to%20a%20GPU%20Location%20new%20column.md). Look at the data: [See and change data with SQL](../2%20Map/See%20and%20change%20data%20with%20SQL.md).
 
 ---
 

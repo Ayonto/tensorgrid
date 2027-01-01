@@ -14,9 +14,9 @@ Open http://localhost:8000/docs to try them. How to sign in there: [Test the API
 | `POST /nodes` | host | register a GPU, creates the key |
 | `PUT /nodes/{id}` | owner | change some fields |
 | `DELETE /nodes/{id}` | owner | remove; 409 while rented |
-| `GET /nodes/{id}/verification` | owner | hardware check and history |
-| `POST /nodes/{id}/verification` | owner | ask for a new check |
-| `GET /nodes/worker-agent.zip` | host | download the worker program |
+| `GET /nodes/{id}/verification` | owner | hardware check and history (Junaed, SRS 12) |
+| `POST /nodes/{id}/verification` | owner | ask for a new check (Junaed, SRS 12) |
+| `GET /nodes/worker-agent.zip` | host | download the worker program (Junaed, SRS 12) |
 
 ## F4 · `backend/routers/estimate.py`
 
@@ -24,7 +24,7 @@ Open http://localhost:8000/docs to try them. How to sign in there: [Test the API
 |---|---|---|
 | `POST /estimate` | signed in | asks Gemini for VRAM and RAM |
 
-## F8, F9 and Queue · `backend/routers/jobs.py`
+## F8, F9 and Junaed's Queue · `backend/routers/jobs.py`
 
 | Method and path | What it does |
 |---|---|

@@ -2,7 +2,7 @@
 
 [Index](../00%20INDEX.md) · F9 Training Studio · Frontend
 
-Your project proposal promises an "automatically rendered training-loss curve". The studio now shows only the latest number. This keeps every value it finds in the log and draws a line for each loss.
+The first project proposal names an "automatically rendered training-loss curve". The SRS (9.3) only asks for the values, and the studio shows the latest one. This keeps every value it finds in the log and draws a line for each loss.
 
 ## frontend/src/features/jobs/transcript.js
 

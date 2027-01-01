@@ -1,6 +1,6 @@
 # Show how many jobs wait and for how long
 
-[Index](../00%20INDEX.md) · Job Queue · Frontend
+[Index](../00%20INDEX.md) · Job Queue (Junaed, SRS 2) · Frontend
 
 A line of text above the table with the number of waiting jobs and the oldest waiting time.
 
