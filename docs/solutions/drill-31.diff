@@ -1,0 +1,20 @@
+diff --git a/backend/routers/wallet.py b/backend/routers/wallet.py
+index d5d9b60..db8ae26 100644
+--- a/backend/routers/wallet.py
++++ b/backend/routers/wallet.py
+@@ -138,13 +138,14 @@ def transactions(
+     user: User = Depends(get_current_user),
+     type_filter: str | None = Query(default=None, alias="type",
+                                     description="topup|escrow|charge|refund|earning|reversal|payout"),
++    limit: int | None = Query(default=None, ge=1, le=500),
+ ):
+     wallet = get_or_create_wallet(db, user.id)
+     db.commit()
+     query = db.query(Transaction).filter(Transaction.wallet_id == wallet.id)
+     if type_filter:
+         query = query.filter(Transaction.type == type_filter)
+-    rows = query.order_by(Transaction.created_at.desc(), Transaction.id.desc()).all()
++    rows = query.order_by(Transaction.created_at.desc(), Transaction.id.desc()).limit(limit).all()
+     return [
+         {
+             "id": t.id, "type": t.type, "amount": float(t.amount),

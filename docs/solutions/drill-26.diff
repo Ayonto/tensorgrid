@@ -1,0 +1,13 @@
+diff --git a/frontend/src/features/rentals/HostRentals.jsx b/frontend/src/features/rentals/HostRentals.jsx
+index 11131e4..32ee638 100644
+--- a/frontend/src/features/rentals/HostRentals.jsx
++++ b/frontend/src/features/rentals/HostRentals.jsx
+@@ -41,7 +41,7 @@ function PriceEditor({ node, onUpdate }) {
+     <p className="help">{auto ? 'Researchers can start immediately when this node is available.'
+       : 'You approve each request before billing starts.'}</p>
+     <Alert>{error}</Alert>
+-    <button className="btn btn-primary btn-block" type="submit" disabled={!valid || busy}>{busy ? 'Saving…' : 'Update price'}</button>
++    <button className="btn btn-primary btn-block" style={{ background: '#0F766E' }} type="submit" disabled={!valid || busy}>{busy ? 'Saving…' : 'Update price'}</button>
+     <div className="empty-note">New prices apply to future rentals only. Existing requests and active sessions keep their locked rates.</div>
+     {!node.accept_new_rentals && <div className="help">This node is closed to new rentals.{' '}
+       <Link className="btn-link" to={'/host/nodes/' + node.id + '/edit'}>Edit availability</Link></div>}

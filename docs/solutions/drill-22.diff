@@ -1,0 +1,14 @@
+diff --git a/frontend/src/features/telemetry/Telemetry.jsx b/frontend/src/features/telemetry/Telemetry.jsx
+index 0d7018e..7c2f08e 100644
+--- a/frontend/src/features/telemetry/Telemetry.jsx
++++ b/frontend/src/features/telemetry/Telemetry.jsx
+@@ -137,6 +137,9 @@ export default function Telemetry() {
+       <div className="page-head">
+         <div><h1>Telemetry</h1>
+           <p>Live hardware reports from the worker agent on each of your nodes · every {every}s</p></div>
++        <div className="actions">
++          <button className="btn btn-primary btn-sm" onClick={() => { reloadList(); reloadDetail() }}>Refresh now</button>
++        </div>
+       </div>
+       <Alert>{list.error || detail.error}</Alert>
+       {list.loading && !list.data && <Loading />}

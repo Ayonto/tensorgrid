@@ -1,0 +1,14 @@
+diff --git a/frontend/src/features/rentals/index.jsx b/frontend/src/features/rentals/index.jsx
+index e595bbe..6bbe581 100644
+--- a/frontend/src/features/rentals/index.jsx
++++ b/frontend/src/features/rentals/index.jsx
+@@ -32,7 +32,8 @@ function MyRentals() {
+   return <div className="finance">
+     <div className="page-head">
+       <div><h1>My rentals</h1><p>Reservations you've requested or used</p></div>
+-      <div className="actions"><Link className="btn btn-outline btn-sm" to="/marketplace">Browse GPUs</Link></div>
++      <div className="actions"><Link className="btn btn-outline btn-sm" to="/marketplace">Browse GPUs</Link>
++        <Link className="btn btn-primary btn-sm" to="/wallet">Open wallet</Link></div>
+     </div>
+     {!selected && confirmed && <Alert kind="ok" onClose={() => setBooking(null)}>{booking.message}</Alert>}
+     <Alert>{holdError}</Alert>

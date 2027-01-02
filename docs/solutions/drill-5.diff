@@ -1,0 +1,57 @@
+diff --git a/backend/routers/telemetry.py b/backend/routers/telemetry.py
+index ecb8832..98c9d99 100644
+--- a/backend/routers/telemetry.py
++++ b/backend/routers/telemetry.py
+@@ -52,6 +52,17 @@ def _node_out(db: Session, node: Node) -> dict:
+     }
+ 
+ 
++def _summary(rows) -> dict | None:
++    if not rows:
++        return None
++    return {
++        "reports": len(rows),
++        "avg_gpu_pct": round(sum(t.gpu_util_pct for t in rows) / len(rows), 1),
++        "avg_temp_c": round(sum(t.gpu_temp_c for t in rows) / len(rows), 1),
++        "max_temp_c": max(t.gpu_temp_c for t in rows),
++    }
++
++
+ def _timing() -> dict:
+     return {"report_every_seconds": node_health.report_every(),
+             "offline_after_seconds": int(node_health.offline_after().total_seconds())}
+@@ -235,4 +246,5 @@ def node_telemetry(node_id: int, db: Session = Depends(get_db), user: User = Dep
+     data = _node_out(db, node)
+     if node.host_id != user.id:
+         data.pop("agent_api_key")
+-    return {**_timing(), "node": data, "minutes": minutes, "history": [_sample(t) for t in points]}
++    return {**_timing(), "node": data, "minutes": minutes, "summary": _summary(rows),
++            "history": [_sample(t) for t in points]}
+diff --git a/frontend/src/features/telemetry/Telemetry.jsx b/frontend/src/features/telemetry/Telemetry.jsx
+index 0d7018e..b9a632a 100644
+--- a/frontend/src/features/telemetry/Telemetry.jsx
++++ b/frontend/src/features/telemetry/Telemetry.jsx
+@@ -125,6 +125,7 @@ export default function Telemetry() {
+   const fresh = selected && detail.data?.node?.id === selected.id     // detail belongs to the node on screen
+   const node = fresh ? detail.data.node : selected
+   const history = (fresh ? detail.data.history : []).map((p) => ({ ...p, t: toDate(p.at) }))
++  const summary = fresh ? detail.data.summary : null
+   const series = (key) => history.map((p) => ({ t: p.t, v: p[key] }))
+   const ramPct = history.map((p) => ({ t: p.t, v: (100 * p.ram_used_gb) / p.ram_total_gb }))
+   const to = new Date(now)
+@@ -153,6 +154,15 @@ export default function Telemetry() {
+             ))}
+           </div>
+ 
++          {summary && (
++            <div className="grid cols-4 summary-grid" style={{ marginBottom: 18 }}>
++              <div className="kpi"><div className="label">Average GPU use</div><div className="val">{summary.avg_gpu_pct}%</div></div>
++              <div className="kpi"><div className="label">Average temperature</div><div className="val">{summary.avg_temp_c}°C</div></div>
++              <div className="kpi"><div className="label">Highest temperature</div><div className="val">{summary.max_temp_c}°C</div></div>
++              <div className="kpi"><div className="label">Reports received</div><div className="val">{summary.reports}</div></div>
++            </div>
++          )}
++
+           <div className="grid cols-3">
+             <div className="panel span-2" style={{ alignSelf: 'start' }}>
+               <div className="panel-head">

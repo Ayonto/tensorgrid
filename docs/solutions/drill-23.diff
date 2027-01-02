@@ -1,0 +1,13 @@
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index cabec0d..5215582 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -192,7 +192,7 @@ small{font-size:12px}
+ /* ---------- meters / progress / gauges ---------- */
+ .meter{height:7px; border-radius:var(--pill); background:#eceef2; overflow:hidden}
+ .meter > span{display:block; height:100%; border-radius:var(--pill); background:var(--accent)}
+-.meter.ok>span{background:var(--success)} .meter.warn>span{background:var(--warn)} .meter.err>span{background:var(--danger)}
++.meter.ok>span{background:#2E90FA} .meter.warn>span{background:var(--warn)} .meter.err>span{background:var(--danger)}
+ .gauge{display:flex; flex-direction:column; gap:8px}
+ .gauge .between{font-size:12px}
+ .gauge .between b{font-family:var(--mono); font-weight:600}

@@ -1,0 +1,57 @@
+diff --git a/backend/schemas.py b/backend/schemas.py
+index 795cd56..93c9802 100644
+--- a/backend/schemas.py
++++ b/backend/schemas.py
+@@ -190,7 +190,7 @@ class WalletOut(BaseModel):
+ 
+ 
+ class AddFunds(BaseModel):
+-    amount: Decimal = Field(ge=10, le=500000, decimal_places=2, description="Sandbox BDT")
++    amount: Decimal = Field(ge=50, le=500000, decimal_places=2, description="Sandbox BDT")
+ 
+ 
+ class BillingAction(BaseModel):
+diff --git a/backend/tests/test_f7_payments.py b/backend/tests/test_f7_payments.py
+index 3ff5473..40f809c 100644
+--- a/backend/tests/test_f7_payments.py
++++ b/backend/tests/test_f7_payments.py
+@@ -88,11 +88,11 @@ def payment(client, db, login, make_user, gateway):
+ 
+ def test_input_access_and_configuration(client, make_user, login, db, monkeypatch):
+     headers = login(make_user("researcher@wallet.test"))
+-    assert client.post("/wallet/add-funds", json={"amount": 10}).status_code == 401
++    assert client.post("/wallet/add-funds", json={"amount": 50}).status_code == 401
+     for amount in [0, -50, 9.99, 500000.01, "12.001", "NaN"]:
+         assert client.post("/wallet/add-funds", headers=headers, json={"amount": amount}).status_code == 422
+     monkeypatch.setattr(config, "SHURJOPAY_PASSWORD", "")
+-    assert client.post("/wallet/add-funds", headers=headers, json={"amount": 10}).status_code == 503
++    assert client.post("/wallet/add-funds", headers=headers, json={"amount": 50}).status_code == 503
+     assert not client.get("/wallet", headers=headers).json()["sandbox_configured"]
+     assert db.query(SandboxPayment).count() == db.query(Transaction).count() == 0
+ 
+diff --git a/frontend/src/features/wallet/AddFunds.jsx b/frontend/src/features/wallet/AddFunds.jsx
+index b477053..7f2e7b7 100644
+--- a/frontend/src/features/wallet/AddFunds.jsx
++++ b/frontend/src/features/wallet/AddFunds.jsx
+@@ -10,7 +10,7 @@ export default function AddFunds() {
+   const [amount, setAmount] = useState('2000')
+   const [busy, setBusy] = useState(false)
+   const [problem, setProblem] = useState('')
+-  const valid = /^\d+(\.\d{1,2})?$/.test(amount) && Number(amount) >= 10 && Number(amount) <= 500000
++  const valid = /^\d+(\.\d{1,2})?$/.test(amount) && Number(amount) >= 50 && Number(amount) <= 500000
+ 
+   const pay = async event => {
+     event.preventDefault()
+@@ -36,10 +36,10 @@ export default function AddFunds() {
+           <label htmlFor="amount">Amount (BDT)</label>
+           <div className="input-group">
+             <span className="prefix">৳</span>
+-            <input id="amount" type="number" inputMode="decimal" min="10" max="500000" step="0.01"
++            <input id="amount" type="number" inputMode="decimal" min="50" max="500000" step="0.01"
+               value={amount} onChange={e => setAmount(e.target.value)} disabled={busy} required />
+           </div>
+-          {!valid && <div className="err">Enter ৳10 to ৳500,000 with up to two decimal places.</div>}
++          {!valid && <div className="err">Enter ৳50 to ৳500,000 with up to two decimal places.</div>}
+         </div>
+         <div className="filterbar amount-options" role="group" aria-label="Suggested amounts">
+           {[500, 1000, 2000, 5000].map(n => <button key={n} type="button" disabled={busy}

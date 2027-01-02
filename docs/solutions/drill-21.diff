@@ -1,0 +1,13 @@
+diff --git a/frontend/src/features/workspace/WorkspaceSecurity.jsx b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+index b7565ec..a0f61fe 100644
+--- a/frontend/src/features/workspace/WorkspaceSecurity.jsx
++++ b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+@@ -74,7 +74,7 @@ export default function WorkspaceSecurity() {
+                       </td>
+                       <td data-label="Tried to"><div><span className="badge">{v.operation}</span><div className="path" style={{ marginTop: 4 }}>{v.attempted_path}</div></div></td>
+                       <td data-label="Why it was blocked"><div>
+-                        <span className="badge err">{v.reason}</span>
++                        <span className="badge busy">{v.reason}</span>
+                         {v.job_stopped && <div><span className="badge busy" style={{ marginTop: 6 }}>job stopped</span></div>}
+                       </div></td>
+                     </tr>

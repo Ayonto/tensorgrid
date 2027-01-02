@@ -1,0 +1,36 @@
+diff --git a/backend/main.py b/backend/main.py
+index e795c89..a2415bc 100644
+--- a/backend/main.py
++++ b/backend/main.py
+@@ -4,11 +4,13 @@ import sys
+ 
+ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ 
+-from fastapi import FastAPI
++from fastapi import Depends, FastAPI, HTTPException
+ from fastapi.middleware.cors import CORSMiddleware
++from sqlalchemy import text
++from sqlalchemy.exc import SQLAlchemyError
+ 
+ from config import FRONTEND_URL, ON_RENDER
+-from database import Base, engine
++from database import Base, engine, get_db
+ import models  # noqa: F401
+ from routers import accounts, admin, auth, jobs, nodes, rentals, wallet, workspace
+ import node_health
+@@ -64,6 +66,15 @@ def health():
+     return {"status": "ok"}
+ 
+ 
++@app.get("/health/db", tags=["meta"])
++def health_db(db=Depends(get_db)):
++    try:
++        db.execute(text("SELECT 1"))
++    except SQLAlchemyError:
++        raise HTTPException(503, "The database is not reachable.")
++    return {"database": "ok"}
++
++
+ if __name__ == "__main__":
+     import uvicorn
+     uvicorn.run(app, host="0.0.0.0", port=PORT)

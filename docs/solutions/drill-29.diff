@@ -1,0 +1,28 @@
+diff --git a/backend/routers/telemetry.py b/backend/routers/telemetry.py
+index ecb8832..d4081ac 100644
+--- a/backend/routers/telemetry.py
++++ b/backend/routers/telemetry.py
+@@ -215,7 +215,8 @@ def my_nodes(db: Session = Depends(get_db), host: User = Depends(require_host)):
+     node_health.mark_offline(db)
+     nodes = (db.query(Node).filter(Node.host_id == host.id, Node.status != "removed")
+              .order_by(Node.created_at.asc(), Node.id.asc()).all())
+-    return {**_timing(), "nodes": [_node_out(db, n) for n in nodes]}
++    return {**_timing(), "nodes": [_node_out(db, n) for n in nodes],
++            "online_count": sum(n.status != "offline" for n in nodes)}
+ 
+ 
+ @router.get("/telemetry/nodes/{node_id}", summary="One node: state, current values and recent history")
+diff --git a/frontend/src/features/telemetry/Telemetry.jsx b/frontend/src/features/telemetry/Telemetry.jsx
+index 0d7018e..8af4050 100644
+--- a/frontend/src/features/telemetry/Telemetry.jsx
++++ b/frontend/src/features/telemetry/Telemetry.jsx
+@@ -136,7 +136,8 @@ export default function Telemetry() {
+     <>
+       <div className="page-head">
+         <div><h1>Telemetry</h1>
+-          <p>Live hardware reports from the worker agent on each of your nodes · every {every}s</p></div>
++          <p>Live hardware reports from the worker agent on each of your nodes · every {every}s</p>
++          {list.data && <p>{list.data.online_count} of {nodes.length} nodes connected</p>}</div>
+       </div>
+       <Alert>{list.error || detail.error}</Alert>
+       {list.loading && !list.data && <Loading />}

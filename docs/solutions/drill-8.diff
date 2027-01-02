@@ -1,0 +1,164 @@
+diff --git a/backend/models.py b/backend/models.py
+index f9878a7..adb9f29 100644
+--- a/backend/models.py
++++ b/backend/models.py
+@@ -259,6 +259,16 @@ class Rental(Base):
+     created_at = Column(DateTime, default=datetime.utcnow)
+ 
+ 
++class RentalReview(Base):
++    """One star rating per rental. The primary key makes a second review impossible."""
++    __tablename__ = "rental_reviews"
++
++    rental_id = Column(Integer, ForeignKey("rentals.id"), primary_key=True, autoincrement=False)
++    stars = Column(Integer, nullable=False)
++    comment = Column(String(300), nullable=True)
++    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
++
++
+ class RentalNotice(Base):
+     """Each participant can read their copy of a booking update independently."""
+     __tablename__ = "rental_notices"
+diff --git a/backend/routers/rentals.py b/backend/routers/rentals.py
+index 438080c..3149a92 100644
+--- a/backend/routers/rentals.py
++++ b/backend/routers/rentals.py
+@@ -13,18 +13,19 @@ from sqlalchemy.orm import Session
+ from models import AdminEvent
+ from database import get_db
+ from deps import get_current_user, require_admin, require_host
+-from models import Node, NodeBookingPolicy, Rental, RentalNotice, RentalQueue, User
++from models import Node, NodeBookingPolicy, Rental, RentalNotice, RentalQueue, RentalReview, User
+ from billing import (
+     MAX_MONEY, claim_request, get_or_create_wallet, lock_node, lock_rental, refund_charge, require_available,
+     compute_cost, last_valid, reserve_escrow, settle, settle_if_due, verify_hold,
+ )
+-from schemas import CompleteRental, ExtendRental, PricingUpdate, RefundCharge, RentalCreate, RentalNoticeOut, RentalOut
++from schemas import CompleteRental, ExtendRental, PricingUpdate, RefundCharge, RentalCreate, RentalNoticeOut, RentalOut, ReviewIn
+ 
+ router = APIRouter(prefix="/rentals", tags=["F11 · Rentals & Pricing"])
+ 
+ 
+ def _serialize(rental: Rental, db: Session, *, for_host=False) -> dict:
+     node = db.get(Node, rental.node_id)
++    review = db.get(RentalReview, rental.id)
+     estimate = None
+     if for_host and rental.status == "active":
+         now = datetime.utcnow()
+@@ -48,6 +49,7 @@ def _serialize(rental: Rental, db: Session, *, for_host=False) -> dict:
+         "used_minutes": rental.used_minutes or 0,
+         "actual_cost": float(rental.actual_cost or 0),
+         "created_at": rental.created_at,
++        "review_stars": review.stars if review else None,
+     }
+ 
+ 
+@@ -302,6 +304,21 @@ def complete_rental(rental_id: int, payload: CompleteRental | None = None, db: S
+     return _serialize(rental, db)
+ 
+ 
++@router.post("/{rental_id}/review", response_model=RentalOut, status_code=201, summary="Rate a finished rental")
++def review_rental(rental_id: int, payload: ReviewIn, db: Session = Depends(get_db),
++                  user: User = Depends(get_current_user)):
++    rental, _ = lock_rental(db, rental_id)
++    if rental.renter_id != user.id:
++        raise HTTPException(404, "Rental not found.")
++    if rental.status not in ("completed", "interrupted"):
++        raise HTTPException(409, "You can rate a rental after it ends.")
++    if db.get(RentalReview, rental_id):
++        raise HTTPException(409, "You already rated this rental.")
++    db.add(RentalReview(rental_id=rental_id, stars=payload.stars, comment=payload.comment))
++    db.commit()
++    return _serialize(rental, db)
++
++
+ @router.post("/{rental_id}/refund", response_model=RentalOut, summary="Reverse an incorrect compute charge (admin)")
+ def refund_rental(rental_id: int, payload: RefundCharge, db: Session = Depends(get_db),
+                   admin: User = Depends(require_admin)):
+diff --git a/backend/schemas.py b/backend/schemas.py
+index 795cd56..6cf0c1a 100644
+--- a/backend/schemas.py
++++ b/backend/schemas.py
+@@ -232,6 +232,11 @@ class CompleteRental(BaseModel):
+     model_config = ConfigDict(extra="forbid")
+ 
+ 
++class ReviewIn(BaseModel):
++    stars: int = Field(ge=1, le=5, strict=True)
++    comment: str | None = Field(default=None, max_length=300)
++
++
+ class RefundCharge(BaseModel):
+     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+     reason: str = Field(min_length=1, max_length=120)
+@@ -275,6 +280,7 @@ class RentalOut(BaseModel):
+     ends_at: datetime | None = None
+     used_minutes: int
+     actual_cost: float
++    review_stars: int | None = None
+     created_at: datetime | None = None
+ 
+ # ───────────────────────── F2 · Accounts ─────────────────────────
+diff --git a/frontend/src/features/rentals/index.jsx b/frontend/src/features/rentals/index.jsx
+index e595bbe..c708ad0 100644
+--- a/frontend/src/features/rentals/index.jsx
++++ b/frontend/src/features/rentals/index.jsx
+@@ -1,5 +1,6 @@
+ import { useState } from 'react'
+ import { Link, useLocation, useSearchParams } from 'react-router-dom'
++import { api } from '../../core/api'
+ import { bdt, dateTime } from '../../core/format'
+ import { Alert, Empty, Loading, StatusBadge } from '../../core/ui'
+ import { useSnapshot } from '../wallet/useSnapshot'
+@@ -17,6 +18,25 @@ function Usage({ rental, hold }) {
+   </>
+ }
+ 
++function Rating({ rental, onDone, onError }) {
++  const [busy, setBusy] = useState(false)
++  if (!['completed', 'interrupted'].includes(rental.status)) return null
++  if (rental.review_stars) return <small className="muted">You rated {rental.review_stars}/5</small>
++  const rate = async stars => {
++    setBusy(true)
++    onError('')
++    try {
++      await api('/rentals/' + rental.id + '/review', { method: 'POST', body: { stars } })
++      onDone()
++    } catch (e) { onError(e.message) }
++    finally { setBusy(false) }
++  }
++  return <div role="group" aria-label={'Rate rental #' + rental.id}>
++    {[1, 2, 3, 4, 5].map(n => <button key={n} type="button" className="btn-link" disabled={busy}
++      aria-label={n + ' stars'} onClick={() => rate(n)}>★</button>)}
++  </div>
++}
++
+ function MyRentals() {
+   const [filter, setFilter] = useState('all')
+   const [params, setParams] = useSearchParams()
+@@ -25,6 +45,7 @@ function MyRentals() {
+   const { holds, error: holdError } = useEscrow()
+   const { data, error, reload } = useSnapshot(['/rentals', '/jobs'], 10000)
+   const [rentals, jobs] = data || [[], []]
++  const [problem, setProblem] = useState('')
+   const confirmed = booking && rentals.some(r =>
+     r.id === booking.id && r.status === booking.status && r.hours === booking.hours)
+   const rows = rentals.filter(r => selected ? String(r.id) === selected : filter === 'all' || r.status === filter)
+@@ -36,6 +57,7 @@ function MyRentals() {
+     </div>
+     {!selected && confirmed && <Alert kind="ok" onClose={() => setBooking(null)}>{booking.message}</Alert>}
+     <Alert>{holdError}</Alert>
++    <Alert onClose={() => setProblem('')}>{problem}</Alert>
+     {error && <Alert>{error} <button className="btn-link" onClick={reload}>Retry</button></Alert>}
+     <div className="filterbar finance-filters" role="group" aria-label="Rental status">
+       {selected && <button className="chip sm on" onClick={() => { setParams({}); setFilter('all') }}
+@@ -65,7 +87,8 @@ function MyRentals() {
+               {open && <small className="muted">{bdt(r.max_cost)} held</small>}</div></td>
+             <td className="num" data-label="Rate (locked)">{bdt(r.locked_rate)}/hr</td>
+             <td data-label="Status"><div><StatusBadge status={r.status} />{hold && <Remaining hold={hold} />}</div></td>
+-            <td data-label="Used · cost"><div><Usage rental={r} hold={hold} /></div></td>
++            <td data-label="Used · cost"><div><Usage rental={r} hold={hold} />
++              <Rating rental={r} onDone={reload} onError={setProblem} /></div></td>
+             <td className="right-align row-actions">
+               {hold ? <HoldActions hold={hold} showQueue /> : open ? <small className="muted">Updating…</small> :
+                 job ? <Link className="btn btn-ghost btn-sm" to={'/jobs/' + job.id}>Results</Link> :

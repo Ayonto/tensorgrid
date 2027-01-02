@@ -1,0 +1,44 @@
+diff --git a/frontend/src/features/rentals/rentalUpdates.css b/frontend/src/features/rentals/rentalUpdates.css
+index f189313..908373c 100644
+--- a/frontend/src/features/rentals/rentalUpdates.css
++++ b/frontend/src/features/rentals/rentalUpdates.css
+@@ -28,7 +28,7 @@
+ .updates-live { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+ .updates-popup {
+   position: absolute;
+-  top: calc(100% + 6px);
++  bottom: calc(100% + 6px);
+   right: 16px;
+   width: min(375px, calc(100vw - 32px));
+   max-height: min(65vh, 500px);
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index cabec0d..f233e15 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -43,7 +43,7 @@ small{font-size:12px}
+ 
+ /* ---------- app shell ---------- */
+ .appbar{display:flex; align-items:center; gap:22px; padding:0 22px; height:60px;
+-  border-bottom:1px solid var(--border); background:var(--surface)}
++  border-top:1px solid var(--border); background:var(--surface)}
+ .brand{display:flex; align-items:center; gap:9px; font-weight:700; letter-spacing:-.02em}
+ .brand .logo{width:26px;height:26px;border-radius:8px;
+   background:linear-gradient(135deg,var(--accent),#9b8cff); display:grid; place-items:center; color:#fff; font-size:13px; font-weight:700}
+@@ -247,7 +247,7 @@ small{font-size:12px}
+ 
+ /* ════════════ app additions (not in the static mockups) ════════════ */
+ #root{min-height:100vh; display:flex; flex-direction:column}
+-.appbar{position:sticky; top:0; z-index:20}
++.appbar{position:sticky; bottom:0; z-index:20; order:1}
+ .app-main{flex:1; padding:24px; max-width:1440px; width:100%; margin:0 auto}
+ button,input,select,textarea{font:inherit}
+ input[type="checkbox"],input[type="radio"]{accent-color:var(--accent)}
+@@ -280,7 +280,7 @@ a.btn{text-decoration:none}
+ .loading{display:flex; align-items:center; justify-content:center; gap:10px; color:var(--muted); padding:48px}
+ .menu-wrap{position:relative}
+ .menu-btn{border:0; background:none; padding:0; cursor:pointer; border-radius:50%}
+-.menu{position:absolute; right:0; top:42px; background:var(--surface); border:1px solid var(--border); border-radius:var(--r);
++.menu{position:absolute; right:0; bottom:42px; background:var(--surface); border:1px solid var(--border); border-radius:var(--r);
+   box-shadow:var(--sh); min-width:220px; padding:6px; z-index:30}
+ .menu .who{padding:8px 10px 10px; border-bottom:1px solid var(--border); margin-bottom:6px; max-width:calc(100vw - 52px); overflow-wrap:anywhere}
+ .menu .who b{display:block; font-size:13px}

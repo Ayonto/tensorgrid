@@ -1,0 +1,47 @@
+diff --git a/backend/schemas.py b/backend/schemas.py
+index 795cd56..600cf47 100644
+--- a/backend/schemas.py
++++ b/backend/schemas.py
+@@ -198,7 +198,7 @@ class BillingAction(BaseModel):
+ 
+ 
+ class Withdraw(BillingAction):
+-    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
++    amount: Decimal = Field(ge=20, max_digits=12, decimal_places=2)
+ 
+ 
+ class TransactionOut(BaseModel):
+diff --git a/backend/tests/test_f7_billing.py b/backend/tests/test_f7_billing.py
+index d66f240..ca3c67a 100644
+--- a/backend/tests/test_f7_billing.py
++++ b/backend/tests/test_f7_billing.py
+@@ -101,8 +101,8 @@ def test_declined_request_returns_hold_and_auto_accept_can_be_restored(client, m
+ def test_withdrawal_only_spends_unpaid_host_earnings(client, db, market, make_user, login):
+     owner, host, _, _ = market
+     researcher = login(make_user("researcher@f7.test"))
+-    assert client.post("/wallet/withdraw", headers=researcher, json={"amount": 10}).status_code == 403
+-    assert client.post("/wallet/withdraw", headers=owner, json={"amount": 10}).status_code == 402
++    assert client.post("/wallet/withdraw", headers=researcher, json={"amount": 20}).status_code == 403
++    assert client.post("/wallet/withdraw", headers=owner, json={"amount": 20}).status_code == 402
+     rid = rent(client, market)
+     usage(db, rid, 3610, 3600)
+     assert client.post(f"/rentals/{rid}/complete", headers=owner).status_code == 200
+diff --git a/frontend/src/features/wallet/index.jsx b/frontend/src/features/wallet/index.jsx
+index 246337a..c3c6d5b 100644
+--- a/frontend/src/features/wallet/index.jsx
++++ b/frontend/src/features/wallet/index.jsx
+@@ -55,11 +55,11 @@ function Withdraw({ available, onDone }) {
+     } catch (e) { setBusy(false); setError(e.message) }
+   }
+   return <Confirm title="Withdraw earnings" confirmLabel="Confirm test withdrawal" onCancel={() => !busy && onDone()}
+-    disabled={!/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0 || Number(amount) > available}
++    disabled={!/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) < 20 || Number(amount) > available}
+     busy={busy} onConfirm={submit}>
+     <p>This reduces your sandbox balance. No real money will be sent.</p>
+-    <div className="field"><label htmlFor="withdraw">Amount in BDT · {bdt(available)} available</label>
+-      <input className="input" type="number" id="withdraw" value={amount} min="0.01" step="0.01" max={available}
++    <div className="field"><label htmlFor="withdraw">Amount in BDT, at least ৳20 · {bdt(available)} available</label>
++      <input className="input" type="number" id="withdraw" value={amount} min="20" step="0.01" max={available}
+         disabled={busy} onChange={e => setAmount(e.target.value)} /></div>
+     <Alert>{error}</Alert>
+   </Confirm>

@@ -1,0 +1,95 @@
+diff --git a/agent/sandbox.py b/agent/sandbox.py
+index ae6b8c1..a07277d 100644
+--- a/agent/sandbox.py
++++ b/agent/sandbox.py
+@@ -32,7 +32,7 @@ from pathlib import Path
+ 
+ from execution import supervise
+ 
+-MAX_VIOLATIONS = 3          # same limit the platform uses (backend/routers/workspace.py)
++MAX_VIOLATIONS = 5          # same limit the platform uses (backend/routers/workspace.py)
+ STOP_EXIT_CODE = 86         # exit code guard_boot.py uses when it stops a job
+ GUARD = Path(__file__).with_name("guard_boot.py")
+ 
+diff --git a/agent/test_agent.py b/agent/test_agent.py
+index 5ed176e..71366f9 100644
+--- a/agent/test_agent.py
++++ b/agent/test_agent.py
+@@ -286,7 +286,7 @@ def test_job_that_snoops_is_stopped_and_reported(tmp_path):
+     snoop = f"for _ in range(5):\n    try:\n        open({str(secret)!r}).read()\n    except PermissionError:\n        pass\n"
+     p = FakePlatform({"train.py": snoop.encode()}, config_path=None)
+     status, _ = run(p, tmp_path)
+-    assert status == "stopped" and len(p.violations) == 3
++    assert status == "stopped" and len(p.violations) == 5
+     assert all(v["attempted_path"].endswith("host-secret.txt") for v in p.violations)
+     assert not (tmp_path / "work" / "job-7").exists()
+ 
+@@ -544,7 +544,7 @@ def test_one_uncaught_blocked_access_is_one_violation_and_a_failure(tmp_path):
+ 
+ def test_stopped_job_says_what_was_blocked(tmp_path):
+     secret = tmp_path / "secret.txt"
+-    snoop = f"for _ in range(4):\n    try: open({str(secret)!r})\n    except PermissionError: pass\n"
++    snoop = f"for _ in range(6):\n    try: open({str(secret)!r})\n    except PermissionError: pass\n"
+     p = FakePlatform({"train.py": snoop.encode()}, config_path=None)
+     assert run(p, tmp_path)[0] == "stopped"
+     assert "secret.txt" in p.message and "outside the workspace" in p.message
+diff --git a/backend/routers/workspace.py b/backend/routers/workspace.py
+index 1fa172c..2abc885 100644
+--- a/backend/routers/workspace.py
++++ b/backend/routers/workspace.py
+@@ -18,7 +18,7 @@ from deps import get_agent_node, get_current_user
+ from models import Job, JobRun, Node, Rental, User, WorkspaceViolation
+ 
+ # Same limit the sandbox enforces locally: this many blocked attempts stop a job.
+-MAX_VIOLATIONS = 3
++MAX_VIOLATIONS = 5
+ 
+ router = APIRouter(tags=["F3 · Workspace Isolation"])
+ 
+diff --git a/backend/tests/test_f3_workspace.py b/backend/tests/test_f3_workspace.py
+index aaf2258..07bf852 100644
+--- a/backend/tests/test_f3_workspace.py
++++ b/backend/tests/test_f3_workspace.py
+@@ -47,17 +47,17 @@ def test_agent_cannot_report_for_a_job_on_another_node(client, running_job):
+ 
+ 
+ def test_repeated_violations_stop_the_job(client, db, running_job):
+-    for i in range(1, 4):
++    for i in range(1, 6):
+         r = client.post("/agent/violations", json={**BLOCKED, "job_id": running_job["job_id"]},
+                         headers=running_job["key"]).json()
+-        assert r["violation_count"] == i and r["stop_job"] is (i == 3)
++        assert r["violation_count"] == i and r["stop_job"] is (i == 5)
+     assert db.get(Job, running_job["job_id"]).status == "stopped"
+ 
+ 
+ def test_violations_visible_only_to_node_host_and_job_owner(client, running_job, login):
+     client.post("/agent/violations", json={**BLOCKED, "job_id": running_job["job_id"]}, headers=running_job["key"])
+     host_view = client.get("/workspace/violations", headers=login(running_job["host"])).json()
+-    assert host_view["max_violations"] == 3 and len(host_view["items"]) == 1
++    assert host_view["max_violations"] == 5 and len(host_view["items"]) == 1
+     assert host_view["items"][0]["as_host"] is True
+     researcher_view = client.get("/workspace/violations", headers=login(running_job["renter"])).json()
+     assert len(researcher_view["items"]) == 1 and researcher_view["items"][0]["as_host"] is False
+diff --git a/frontend/src/features/workspace/WorkspaceSecurity.jsx b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+index b7565ec..e21b861 100644
+--- a/frontend/src/features/workspace/WorkspaceSecurity.jsx
++++ b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+@@ -41,7 +41,7 @@ export default function WorkspaceSecurity() {
+         <div className="kpi"><div className="label">Blocked attempts</div><div className="val">{items.length}</div></div>
+         <div className="kpi"><div className="label">Last 24 hours</div><div className="val">{recent}</div></div>
+         <div className="kpi"><div className="label">Jobs stopped</div><div className="val">{stopped}</div>
+-          <div className="delta">after {data?.max_violations ?? 3} blocked attempts</div></div>
++          <div className="delta">after {data?.max_violations ?? 5} blocked attempts</div></div>
+         <div className="kpi"><div className="label">Nodes affected</div>
+           <div className="val">{new Set(items.map((v) => v.node_id)).size}</div></div>
+       </div>
+@@ -94,7 +94,7 @@ export default function WorkspaceSecurity() {
+             ))}
+           </ul>
+           <div className="empty-note">
+-            {data?.max_violations ?? 3} blocked attempts by the same job stop it. Researchers' files never remain on the host.
++            {data?.max_violations ?? 5} blocked attempts by the same job stop it. Researchers' files never remain on the host.
+           </div>
+         </div>
+       </div>

@@ -1,0 +1,14 @@
+diff --git a/frontend/src/features/wallet/index.jsx b/frontend/src/features/wallet/index.jsx
+index 246337a..f34876c 100644
+--- a/frontend/src/features/wallet/index.jsx
++++ b/frontend/src/features/wallet/index.jsx
+@@ -89,7 +89,8 @@ function Wallet({ host = false }) {
+     <Alert kind="ok" onClose={() => setNotice('')}>{notice}</Alert>
+     <PaymentStatus payments={payments} reload={reload} />
+     <div className="finance-grid wallet-overview">
+-      <section className="card pad-lg hero-gradient wallet-balance">
++      <section className="card pad-lg hero-gradient wallet-balance"
++        style={{ background: 'linear-gradient(135deg, #0F766E, #134E4A)' }}>
+         <div className="balance-label">Available balance</div>
+         <div className="balance-amount">{bdt(summary.balance)}</div>
+         <dl className="balance-metrics">

@@ -1,0 +1,23 @@
+diff --git a/backend/routers/rentals.py b/backend/routers/rentals.py
+index 438080c..de67342 100644
+--- a/backend/routers/rentals.py
++++ b/backend/routers/rentals.py
+@@ -21,6 +21,7 @@ from billing import (
+ from schemas import CompleteRental, ExtendRental, PricingUpdate, RefundCharge, RentalCreate, RentalNoticeOut, RentalOut
+ 
+ router = APIRouter(prefix="/rentals", tags=["F11 · Rentals & Pricing"])
++MAX_OPEN_RENTALS = 2
+ 
+ 
+ def _serialize(rental: Rental, db: Session, *, for_host=False) -> dict:
+@@ -121,6 +122,10 @@ def rent_gpu(payload: RentalCreate, db: Session = Depends(get_db), user: User =
+         raise HTTPException(422, "Rental cost exceeds the supported wallet limit.")
+     if db.query(Rental.id).filter_by(node_id=node.id, renter_id=user.id, status="requested").with_for_update().first():
+         raise HTTPException(409, "You already have a pending request for this node.")
++    still_open = (db.query(Rental.id).filter(Rental.renter_id == user.id, Rental.status.in_(("requested", "active")))
++                  .with_for_update().all())
++    if len(still_open) >= MAX_OPEN_RENTALS:
++        raise HTTPException(409, f"You can have at most {MAX_OPEN_RENTALS} open rentals. End or cancel one first.")
+ 
+     rental = Rental(
+         node_id=node.id,

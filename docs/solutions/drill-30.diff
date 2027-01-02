@@ -1,0 +1,48 @@
+diff --git a/backend/routers/wallet.py b/backend/routers/wallet.py
+index d5d9b60..8ae8ed6 100644
+--- a/backend/routers/wallet.py
++++ b/backend/routers/wallet.py
+@@ -58,7 +58,7 @@ def get_wallet(db: Session = Depends(get_db), user: User = Depends(get_current_u
+     return _wallet_out(db, wallet)
+ 
+ 
+-@router.get("/holds", summary="Open escrow and time remaining on my rentals")
++@router.get("/open-rentals", summary="Open escrow and time remaining on my rentals")
+ def holds(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+     now = datetime.utcnow()
+     rows = (db.query(Rental, Node.gpu_model).join(Node, Rental.node_id == Node.id)
+diff --git a/backend/tests/test_f7_billing.py b/backend/tests/test_f7_billing.py
+index d66f240..7ff87c3 100644
+--- a/backend/tests/test_f7_billing.py
++++ b/backend/tests/test_f7_billing.py
+@@ -146,7 +146,7 @@ def test_five_hour_rental_disconnect_after_three_hours(client, db, market):
+     rows = client.get("/wallet/transactions", headers=owner).json()
+     assert [(t["type"], t["amount"]) for t in rows] == [("refund", 200), ("charge", -300), ("escrow", -500)]
+     assert len(client.get("/wallet/transactions", headers=host).json()) == 1
+-    assert client.get("/wallet/holds", headers=owner).json()["holds"] == []
++    assert client.get("/wallet/open-rentals", headers=owner).json()["holds"] == []
+ 
+ 
+ @pytest.mark.parametrize("action", ["complete", "cancel"])
+@@ -156,7 +156,7 @@ def test_early_exit_only_full_confirmed_minutes_and_no_client_override(client, d
+     rid = rent(client, market)
+     usage(db, rid, 125, 119)
+     assert client.post(f"/rentals/{rid}/complete", headers=owner, json={"used_minutes": 0}).status_code == 422
+-    assert client.get("/wallet/holds", headers=owner).json()["holds"][0]["estimate"] == 1.58
++    assert client.get("/wallet/open-rentals", headers=owner).json()["holds"][0]["estimate"] == 1.58
+     result = client.post(f"/rentals/{rid}/{action}", headers=owner).json()
+     assert result["used_minutes"] == 1 and result["actual_cost"] == 1.58
+     totals(client, market, 998.42, 0, 1.58)
+diff --git a/frontend/src/features/wallet/Escrow.jsx b/frontend/src/features/wallet/Escrow.jsx
+index d2de9c3..51f88df 100644
+--- a/frontend/src/features/wallet/Escrow.jsx
++++ b/frontend/src/features/wallet/Escrow.jsx
+@@ -21,7 +21,7 @@ export function EscrowProvider({ children }) {
+     let closed = false, timer, clock
+     async function load() {
+       try {
+-        const data = await api('/wallet/holds')
++        const data = await api('/wallet/open-rentals')
+         if (closed) return
+         clearInterval(clock)
+         const start = performance.now()

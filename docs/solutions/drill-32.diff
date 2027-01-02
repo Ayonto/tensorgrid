@@ -1,0 +1,20 @@
+diff --git a/backend/routers/rentals.py b/backend/routers/rentals.py
+index 438080c..f6fe613 100644
+--- a/backend/routers/rentals.py
++++ b/backend/routers/rentals.py
+@@ -100,6 +100,15 @@ def read_notice(notice_id: int, db: Session = Depends(get_db), user: User = Depe
+     return {"read": True}
+ 
+ 
++@router.delete("/notices/{notice_id}", status_code=204, summary="Delete my copy of a booking update")
++def delete_notice(notice_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
++    notice = db.query(RentalNotice).filter_by(id=notice_id, recipient_id=user.id).first()
++    if notice is None:
++        raise HTTPException(404, "Booking update not found.")
++    db.delete(notice)
++    db.commit()
++
++
+ # ─────────────────── Researcher: rent & manage ───────────────────
+ @router.post("", response_model=RentalOut, status_code=201, summary="Rent a GPU (reserve escrow)")
+ def rent_gpu(payload: RentalCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):

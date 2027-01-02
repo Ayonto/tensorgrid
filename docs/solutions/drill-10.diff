@@ -1,0 +1,20 @@
+diff --git a/frontend/src/features/telemetry/Telemetry.jsx b/frontend/src/features/telemetry/Telemetry.jsx
+index 0d7018e..27d0ffd 100644
+--- a/frontend/src/features/telemetry/Telemetry.jsx
++++ b/frontend/src/features/telemetry/Telemetry.jsx
+@@ -127,6 +127,7 @@ export default function Telemetry() {
+   const history = (fresh ? detail.data.history : []).map((p) => ({ ...p, t: toDate(p.at) }))
+   const series = (key) => history.map((p) => ({ t: p.t, v: p[key] }))
+   const ramPct = history.map((p) => ({ t: p.t, v: (100 * p.ram_used_gb) / p.ram_total_gb }))
++  const vramPct = history.map((p) => ({ t: p.t, v: (100 * p.vram_used_gb) / p.vram_total_gb }))
+   const to = new Date(now)
+   const from = new Date(now - minutes * 60000)
+   const chart = { from, to, gapMs: offlineAfter * 1000 }
+@@ -168,6 +169,7 @@ export default function Telemetry() {
+                 <LineChart title="GPU temperature" unit="°C" yMax={90} limit={node.temperature_limit_c} points={series('gpu_temp_c')} {...chart} />
+                 <LineChart title="CPU" unit="%" yMax={100} points={series('cpu_util_pct')} {...chart} />
+                 <LineChart title="System RAM" unit="%" yMax={100} points={ramPct} {...chart} />
++                <LineChart title="GPU memory (VRAM)" unit="%" yMax={100} points={vramPct} {...chart} />
+               </div>
+             </div>
+ 

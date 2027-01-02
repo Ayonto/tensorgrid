@@ -1,0 +1,77 @@
+diff --git a/backend/routers/rentals.py b/backend/routers/rentals.py
+index 438080c..607fba1 100644
+--- a/backend/routers/rentals.py
++++ b/backend/routers/rentals.py
+@@ -6,6 +6,7 @@ later price change never affects a running session. F1 only discovers a node;
+ F8 only consumes an active rental.
+ """
+ from datetime import datetime, timedelta
++from decimal import ROUND_HALF_UP, Decimal
+ 
+ from fastapi import APIRouter, Depends, HTTPException, Query
+ from sqlalchemy.orm import Session
+@@ -15,13 +16,22 @@ from database import get_db
+ from deps import get_current_user, require_admin, require_host
+ from models import Node, NodeBookingPolicy, Rental, RentalNotice, RentalQueue, User
+ from billing import (
+-    MAX_MONEY, claim_request, get_or_create_wallet, lock_node, lock_rental, refund_charge, require_available,
++    CENT, MAX_MONEY, claim_request, get_or_create_wallet, lock_node, lock_rental, refund_charge, require_available,
+     compute_cost, last_valid, reserve_escrow, settle, settle_if_due, verify_hold,
+ )
+ from schemas import CompleteRental, ExtendRental, PricingUpdate, RefundCharge, RentalCreate, RentalNoticeOut, RentalOut
+ 
+ router = APIRouter(prefix="/rentals", tags=["F11 · Rentals & Pricing"])
+ 
++LONG_RENTAL_HOURS = 24
++LONG_RENTAL_RATE = Decimal("0.90")      # pay 90% of the host's rate
++
++
++def _rate_for(node, hours):
++    if hours >= LONG_RENTAL_HOURS:
++        return (node.hourly_rate * LONG_RENTAL_RATE).quantize(CENT, ROUND_HALF_UP)
++    return node.hourly_rate
++
+ 
+ def _serialize(rental: Rental, db: Session, *, for_host=False) -> dict:
+     node = db.get(Node, rental.node_id)
+@@ -115,7 +125,7 @@ def rent_gpu(payload: RentalCreate, db: Session = Depends(get_db), user: User =
+         raise HTTPException(409, "The host changed how requests are approved. Review the booking again.")
+     claim_request(db, user.id, payload.request_id)
+     wallet = get_or_create_wallet(db, user.id, lock=True)
+-    locked_rate = node.hourly_rate
++    locked_rate = _rate_for(node, payload.hours)
+     max_cost = locked_rate * payload.hours
+     if max_cost > MAX_MONEY:
+         raise HTTPException(422, "Rental cost exceeds the supported wallet limit.")
+diff --git a/frontend/src/features/rentals/Booking.jsx b/frontend/src/features/rentals/Booking.jsx
+index 196a607..d19ccf8 100644
+--- a/frontend/src/features/rentals/Booking.jsx
++++ b/frontend/src/features/rentals/Booking.jsx
+@@ -29,7 +29,10 @@ export default function Booking() {
+   const available = node.rental_available && node.host_id !== user.id
+   const immediate = node.auto_accept && start === 'now'
+   const valid = validHours(hours)
+-  const cost = Math.round(node.hourly_rate * 100) * Number(hours)
++  const discounted = valid && Number(hours) >= 24
++  const listCents = Math.round(node.hourly_rate * 100)
++  const rateCents = discounted ? Math.round(listCents * 90 / 100) : listCents
++  const cost = rateCents * Number(hours)
+   const missing = cost - Math.round(wallet.balance * 100)
+   const total = valid ? bdt(cost / 100) : '—'
+ 
+@@ -103,12 +106,13 @@ export default function Booking() {
+         </section>
+         <div className="empty-note booking-note">
+           <span className="badge accent">Price lock</span>
+-          <span>Your rate stays at <b>{bdt(node.hourly_rate)}/hr</b> for this rental and any extensions, even if the host changes the price.</span>
++          <span>Your rate stays at <b>{bdt(rateCents / 100)}/hr</b> for this rental and any extensions, even if the host changes the price.</span>
+         </div>
+       </div>
+       <aside className="card stack finance-summary">
+         <h2 className="section-title">Rental summary</h2>
+-        <div className="between"><span className="muted">Rate (locked)</span><b className="num">{bdt(node.hourly_rate)}/hr</b></div>
++        <div className="between"><span className="muted">Rate (locked)</span><b className="num">{bdt(rateCents / 100)}/hr</b></div>
++        {discounted && <div className="between"><span className="muted">Long rental discount</span><b className="num">10%</b></div>}
+         <div className="between"><span className="muted">Hours</span><b className="num">{valid ? hours + ' h' : '—'}</b></div>
+         <div className="between"><span className="muted">Max cost</span><b className="num">{total}</b></div>
+         <div className="divider" />

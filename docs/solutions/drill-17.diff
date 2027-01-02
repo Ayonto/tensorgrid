@@ -1,0 +1,15 @@
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index cabec0d..2457c68 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -126,8 +126,8 @@ small{font-size:12px}
+ /* ---------- buttons ---------- */
+ .btn{display:inline-flex; align-items:center; gap:8px; border-radius:var(--r-sm); border:1px solid transparent;
+   padding:9px 15px; font:inherit; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; transition:.12s}
+-.btn-primary{background:var(--accent); color:#fff}
+-.btn-primary:hover{background:var(--accent-600)}
++.btn-primary{background:#0F766E; color:#fff}
++.btn-primary:hover{background:#115E59}
+ .btn-outline{background:var(--surface); border-color:var(--border-strong); color:var(--text)}
+ .btn-outline:hover{background:var(--surface-2)}
+ .btn-ghost{background:transparent; color:var(--muted)}

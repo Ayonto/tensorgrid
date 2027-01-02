@@ -1,0 +1,23 @@
+diff --git a/frontend/src/features/workspace/WorkspaceSecurity.jsx b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+index b7565ec..529ff8a 100644
+--- a/frontend/src/features/workspace/WorkspaceSecurity.jsx
++++ b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+@@ -14,7 +14,7 @@ const RULES = [
+ export default function WorkspaceSecurity() {
+   const { user } = useAuth()
+   const [nodeId, setNodeId] = useState('')
+-  const { data, error, loading } = useFetch(`/workspace/violations${nodeId ? `?node_id=${nodeId}` : ''}`)
++  const { data, error, loading, reload } = useFetch(`/workspace/violations${nodeId ? `?node_id=${nodeId}` : ''}`)
+   const { data: myNodes } = useFetch(user.is_host ? '/nodes/mine' : null)
+   const items = data?.items || []
+   const dayAgo = Date.now() - 86400000
+@@ -48,7 +48,8 @@ export default function WorkspaceSecurity() {
+ 
+       <div className="grid cols-3">
+         <div className="panel span-2">
+-          <div className="panel-head"><h3>Blocked accesses</h3></div>
++          <div className="panel-head"><h3>Blocked accesses</h3>
++            <button className="btn btn-outline btn-sm actions" onClick={reload}>Refresh</button></div>
+           <Alert>{error}</Alert>
+           {loading && !data && <Loading />}
+           {data && items.length === 0 && (

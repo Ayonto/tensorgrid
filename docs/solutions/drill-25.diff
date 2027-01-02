@@ -1,0 +1,14 @@
+diff --git a/frontend/src/features/wallet/Activity.jsx b/frontend/src/features/wallet/Activity.jsx
+index 0637a44..4f6f18d 100644
+--- a/frontend/src/features/wallet/Activity.jsx
++++ b/frontend/src/features/wallet/Activity.jsx
+@@ -91,7 +91,8 @@ export function Transactions({ base }) {
+     <div className="page-head">
+       <div><h1>Transactions</h1><p>Complete record of top-ups, escrow, charges, earnings and refunds</p></div>
+       <div className="actions"><button className="btn btn-outline btn-sm" disabled={!rows.length}
+-        onClick={() => exportCsv(rows)}>Export CSV</button></div>
++        onClick={() => exportCsv(rows)}>Export CSV</button>
++        <button className="btn btn-ghost btn-sm" onClick={() => { setType(''); setQuery(''); setLimit(25) }}>Clear filters</button></div>
+     </div>
+     <div className="filterbar finance-filters" role="group" aria-label="Transaction type">
+       {rental && <button className="chip sm on" onClick={() => setParams({})} aria-label="Clear rental filter">Rental #{rental} ×</button>}

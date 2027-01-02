@@ -1,0 +1,51 @@
+diff --git a/backend/routers/workspace.py b/backend/routers/workspace.py
+index 1fa172c..1717f7e 100644
+--- a/backend/routers/workspace.py
++++ b/backend/routers/workspace.py
+@@ -10,7 +10,7 @@ from datetime import datetime
+ 
+ from fastapi import APIRouter, Depends, HTTPException, Query
+ from pydantic import BaseModel, Field
+-from sqlalchemy import or_
++from sqlalchemy import func, or_
+ from sqlalchemy.orm import Session
+ 
+ from database import get_db
+@@ -71,6 +71,15 @@ def report_violation(payload: ViolationReport, db: Session = Depends(get_db),
+             "stop_job": bool(stop or (job is not None and job.status == "stopped"))}
+ 
+ 
++@router.get("/workspace/summary", summary="How many times each operation was blocked on my nodes")
++def violation_summary(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
++    rows = (db.query(WorkspaceViolation.operation, func.count(WorkspaceViolation.id))
++            .join(Node, Node.id == WorkspaceViolation.node_id)
++            .filter(Node.host_id == user.id)
++            .group_by(WorkspaceViolation.operation).all())
++    return {"items": [{"operation": name, "count": count} for name, count in rows]}
++
++
+ @router.get("/workspace/violations", summary="Blocked accesses on my nodes or by my jobs")
+ def list_violations(
+     db: Session = Depends(get_db),
+diff --git a/frontend/src/features/workspace/WorkspaceSecurity.jsx b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+index b7565ec..8839fc2 100644
+--- a/frontend/src/features/workspace/WorkspaceSecurity.jsx
++++ b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+@@ -16,6 +16,7 @@ export default function WorkspaceSecurity() {
+   const [nodeId, setNodeId] = useState('')
+   const { data, error, loading } = useFetch(`/workspace/violations${nodeId ? `?node_id=${nodeId}` : ''}`)
+   const { data: myNodes } = useFetch(user.is_host ? '/nodes/mine' : null)
++  const { data: summary } = useFetch('/workspace/summary')
+   const items = data?.items || []
+   const dayAgo = Date.now() - 86400000
+   const recent = items.filter((v) => toDate(v.created_at)?.getTime() > dayAgo).length
+@@ -48,7 +49,8 @@ export default function WorkspaceSecurity() {
+ 
+       <div className="grid cols-3">
+         <div className="panel span-2">
+-          <div className="panel-head"><h3>Blocked accesses</h3></div>
++          <div className="panel-head"><h3>Blocked accesses</h3>
++            {summary?.items.map((s) => <span key={s.operation} className="badge">{s.operation}: {s.count}</span>)}</div>
+           <Alert>{error}</Alert>
+           {loading && !data && <Loading />}
+           {data && items.length === 0 && (

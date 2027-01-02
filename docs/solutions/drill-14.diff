@@ -1,0 +1,24 @@
+diff --git a/frontend/src/features/workspace/WorkspaceSecurity.jsx b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+index b7565ec..104d3fc 100644
+--- a/frontend/src/features/workspace/WorkspaceSecurity.jsx
++++ b/frontend/src/features/workspace/WorkspaceSecurity.jsx
+@@ -1,4 +1,4 @@
+-import { useState } from 'react'
++import { useEffect, useState } from 'react'
+ import { useAuth } from '../../core/auth'
+ import { dateTime, toDate } from '../../core/format'
+ import { Alert, Empty, Loading } from '../../core/ui'
+@@ -14,8 +14,12 @@ const RULES = [
+ export default function WorkspaceSecurity() {
+   const { user } = useAuth()
+   const [nodeId, setNodeId] = useState('')
+-  const { data, error, loading } = useFetch(`/workspace/violations${nodeId ? `?node_id=${nodeId}` : ''}`)
++  const { data, error, loading, reload } = useFetch(`/workspace/violations${nodeId ? `?node_id=${nodeId}` : ''}`)
+   const { data: myNodes } = useFetch(user.is_host ? '/nodes/mine' : null)
++  useEffect(() => {
++    const t = setInterval(reload, 10000)
++    return () => clearInterval(t)
++  }, [reload])
+   const items = data?.items || []
+   const dayAgo = Date.now() - 86400000
+   const recent = items.filter((v) => toDate(v.created_at)?.getTime() > dayAgo).length

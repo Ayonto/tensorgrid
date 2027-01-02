@@ -1,0 +1,53 @@
+diff --git a/backend/routers/rentals.py b/backend/routers/rentals.py
+index 438080c..1c2a459 100644
+--- a/backend/routers/rentals.py
++++ b/backend/routers/rentals.py
+@@ -100,6 +100,15 @@ def read_notice(notice_id: int, db: Session = Depends(get_db), user: User = Depe
+     return {"read": True}
+ 
+ 
++@router.post("/notices/read-all", summary="Acknowledge all my booking updates")
++def read_all_notices(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
++    count = (db.query(RentalNotice)
++             .filter(RentalNotice.recipient_id == user.id, RentalNotice.read_at.is_(None))
++             .update({RentalNotice.read_at: datetime.utcnow()}))
++    db.commit()
++    return {"updated": count}
++
++
+ # ─────────────────── Researcher: rent & manage ───────────────────
+ @router.post("", response_model=RentalOut, status_code=201, summary="Rent a GPU (reserve escrow)")
+ def rent_gpu(payload: RentalCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+diff --git a/frontend/src/features/rentals/RentalUpdates.jsx b/frontend/src/features/rentals/RentalUpdates.jsx
+index a1ddead..05b17d5 100644
+--- a/frontend/src/features/rentals/RentalUpdates.jsx
++++ b/frontend/src/features/rentals/RentalUpdates.jsx
+@@ -65,6 +65,16 @@ export default function RentalUpdates() {
+     finally { setBusy(false) }
+   }
+ 
++  const readAll = async () => {
++    setProblem('')
++    setBusy(true)
++    try {
++      await api('/rentals/notices/read-all', { method: 'POST' })
++      refresh()
++    } catch (e) { setProblem(e.message) }
++    finally { setBusy(false) }
++  }
++
+   return <div ref={ref} className="rental-updates">
+     <button type="button" className="updates-toggle" ref={toggle} aria-label="Rental updates" aria-expanded={open}
+       title="Rental updates" onClick={() => { if (!open) refresh(); setOpen(!open) }}>
+@@ -76,7 +86,10 @@ export default function RentalUpdates() {
+     </button>
+     <span className="updates-live" role="status">{unread > 0 && unread + ' unread rental updates'}</span>
+     {open && <section className="updates-popup" aria-label="Rental updates">
+-      <div className="panel-head"><h3>Rental updates</h3><button className="btn-link actions" onClick={refresh}>Refresh</button></div>
++      <div className="panel-head"><h3>Rental updates</h3><div className="actions">
++        {unread > 0 && <button className="btn-link" disabled={busy} onClick={readAll}>Mark all read</button>}
++        <button className="btn-link" onClick={refresh}>Refresh</button>
++      </div></div>
+       {(error || problem) && <Alert>{problem || error}</Alert>}
+       {!data && !error && <Loading />}
+       {data && !items.length && <div className="panel-body muted">Requests and booking confirmations will appear here.</div>}

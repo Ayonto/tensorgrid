@@ -1,6 +1,17 @@
 # Error handling and deployment
 
-**[Open the HTML page](https://htmlpreview.github.io/?https://github.com/Ayonto/tensorgrid/blob/mehedi-errors-text/docs/errors-and-deployment.html)** · [HTML file](errors-and-deployment.html) · [Text version](errors-and-deployment.txt)
+**Open the HTML pages:**
+
+| Page | About |
+| --- | --- |
+| **[Module 1 · F3](https://htmlpreview.github.io/?https://github.com/Ayonto/tensorgrid/blob/mehedi-errors-text/docs/module-1-F3.html)** | Workspace Isolation |
+| **[Module 2 · F5](https://htmlpreview.github.io/?https://github.com/Ayonto/tensorgrid/blob/mehedi-errors-text/docs/module-2-F5.html)** | Worker Agent & Telemetry |
+| **[Module 3 · F7](https://htmlpreview.github.io/?https://github.com/Ayonto/tensorgrid/blob/mehedi-errors-text/docs/module-3-F7.html)** | Wallet & Billing |
+| **[Module 3 · F11](https://htmlpreview.github.io/?https://github.com/Ayonto/tensorgrid/blob/mehedi-errors-text/docs/module-3-F11.html)** | Rentals & Pricing |
+| **[Live modification](https://htmlpreview.github.io/?https://github.com/Ayonto/tensorgrid/blob/mehedi-errors-text/docs/live-modification.html)** | 31 practice tasks |
+| **[Errors & deployment](https://htmlpreview.github.io/?https://github.com/Ayonto/tensorgrid/blob/mehedi-errors-text/docs/errors-and-deployment.html)** | Viva answers |
+
+[Text version of this page](errors-and-deployment.txt)
 
 Error handling: what the project does when something goes wrong. Deployment: how the project runs on the internet and not only on your laptop.
 

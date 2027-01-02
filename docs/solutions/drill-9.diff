@@ -1,0 +1,13 @@
+diff --git a/frontend/src/features/telemetry/Telemetry.jsx b/frontend/src/features/telemetry/Telemetry.jsx
+index 0d7018e..2c059f1 100644
+--- a/frontend/src/features/telemetry/Telemetry.jsx
++++ b/frontend/src/features/telemetry/Telemetry.jsx
+@@ -6,7 +6,7 @@ import { Alert, CopyButton, Empty, Loading, StatusBadge, VerificationBadge } fro
+ import { useFetch } from '../../core/useFetch'
+ import LineChart from './LineChart'
+ 
+-const RANGES = [[15, '15 min'], [60, '1 h'], [360, '6 h'], [1440, '24 h']]
++const RANGES = [[15, '15 min'], [30, '30 min'], [60, '1 h'], [360, '6 h'], [1440, '24 h']]
+ 
+ function ago(s, now) {
+   const d = toDate(s)

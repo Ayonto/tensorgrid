@@ -1,0 +1,13 @@
+diff --git a/frontend/src/features/wallet/index.jsx b/frontend/src/features/wallet/index.jsx
+index 246337a..ea1fc5a 100644
+--- a/frontend/src/features/wallet/index.jsx
++++ b/frontend/src/features/wallet/index.jsx
+@@ -87,6 +87,8 @@ function Wallet({ host = false }) {
+     {problem}
+     <Alert>{holdError}</Alert>
+     <Alert kind="ok" onClose={() => setNotice('')}>{notice}</Alert>
++    {summary.balance < 200 && <Alert kind="warn">Your balance is low.{' '}
++      <Link className="btn-link" to="/wallet/add-funds">Add funds</Link></Alert>}
+     <PaymentStatus payments={payments} reload={reload} />
+     <div className="finance-grid wallet-overview">
+       <section className="card pad-lg hero-gradient wallet-balance">

@@ -1,0 +1,97 @@
+diff --git a/backend/models.py b/backend/models.py
+index f9878a7..1e415b6 100644
+--- a/backend/models.py
++++ b/backend/models.py
+@@ -256,6 +256,7 @@ class Rental(Base):
+     used_minutes = Column(Integer, default=0)
+     actual_cost = Column(Numeric(12, 2), default=0)
+     escrow_txn_id = Column(Integer, nullable=True)
++    purpose = Column(String(200), nullable=True)
+     created_at = Column(DateTime, default=datetime.utcnow)
+ 
+ 
+diff --git a/backend/routers/rentals.py b/backend/routers/rentals.py
+index 438080c..166a961 100644
+--- a/backend/routers/rentals.py
++++ b/backend/routers/rentals.py
+@@ -48,6 +48,7 @@ def _serialize(rental: Rental, db: Session, *, for_host=False) -> dict:
+         "used_minutes": rental.used_minutes or 0,
+         "actual_cost": float(rental.actual_cost or 0),
+         "created_at": rental.created_at,
++        "purpose": rental.purpose,
+     }
+ 
+ 
+@@ -130,6 +131,7 @@ def rent_gpu(payload: RentalCreate, db: Session = Depends(get_db), user: User =
+         max_cost=max_cost,
+         start_mode=payload.start_mode if automatic else "scheduled",
+         status="requested",
++        purpose=(payload.purpose or "").strip() or None,
+     )
+     db.add(rental)
+     db.flush()  # get rental.id for the escrow reference
+diff --git a/backend/schemas.py b/backend/schemas.py
+index 795cd56..fa6d13d 100644
+--- a/backend/schemas.py
++++ b/backend/schemas.py
+@@ -220,6 +220,7 @@ class RentalCreate(BillingAction):
+     start_mode: Literal["now", "scheduled"] = "now"
+     expected_rate: Decimal | None = Field(default=None, gt=0, decimal_places=2)
+     expected_auto_accept: bool | None = None
++    purpose: str | None = Field(default=None, max_length=200)
+ 
+ 
+ class ExtendRental(BillingAction):
+@@ -275,6 +276,7 @@ class RentalOut(BaseModel):
+     ends_at: datetime | None = None
+     used_minutes: int
+     actual_cost: float
++    purpose: str | None = None
+     created_at: datetime | None = None
+ 
+ # ───────────────────────── F2 · Accounts ─────────────────────────
+diff --git a/frontend/src/features/rentals/Booking.jsx b/frontend/src/features/rentals/Booking.jsx
+index 196a607..7600bf4 100644
+--- a/frontend/src/features/rentals/Booking.jsx
++++ b/frontend/src/features/rentals/Booking.jsx
+@@ -20,6 +20,7 @@ export default function Booking() {
+   const [hours, setHours] = useState('3')
+   const [start, setStart] = useState('now')
+   const [job, setJob] = useState('later')
++  const [purpose, setPurpose] = useState('')
+   const [busy, setBusy] = useState(false)
+   const [problem, setProblem] = useState('')
+   const retry = error && <Alert>{error} <button className="btn-link" onClick={reload}>Retry</button></Alert>
+@@ -41,6 +42,7 @@ export default function Booking() {
+       const rental = await api('/rentals', { method: 'POST', body: {
+         node_id: node.id, hours: Number(hours), start_mode: immediate ? 'now' : 'scheduled',
+         expected_rate: node.hourly_rate, expected_auto_accept: node.auto_accept, request_id: crypto.randomUUID(),
++        purpose,
+       } })
+       window.dispatchEvent(new Event('tg:escrow'))
+       if (rental.status === 'active' && job === 'new') {
+@@ -100,6 +102,10 @@ export default function Booking() {
+               </select>
+             </div>
+           </div>
++          <div className="field" style={{ marginTop: 16 }}><label htmlFor="purpose">Purpose (the host can see this)</label>
++            <input className="input" id="purpose" value={purpose} maxLength={200} disabled={busy}
++              placeholder="e.g. Train a ResNet for my thesis" onChange={e => setPurpose(e.target.value)} />
++          </div>
+         </section>
+         <div className="empty-note booking-note">
+           <span className="badge accent">Price lock</span>
+diff --git a/frontend/src/features/rentals/HostRentals.jsx b/frontend/src/features/rentals/HostRentals.jsx
+index 11131e4..ac6e0ad 100644
+--- a/frontend/src/features/rentals/HostRentals.jsx
++++ b/frontend/src/features/rentals/HostRentals.jsx
+@@ -72,7 +72,8 @@ function Sessions({ node, requests, active, onUpdate }) {
+       {requests.length ? <table className="table stack-table finance-table">
+         <thead><tr><th>Researcher</th><th>Hours</th><th>Rate</th><th aria-label="Actions" /></tr></thead>
+         <tbody>{requests.map(r => <tr key={r.id}>
+-          <td className="finance-main"><span className="t-main">{r.renter_name}</span><small className="muted">#{r.id} · {timeAgo(r.created_at)}</small></td>
++          <td className="finance-main"><span className="t-main">{r.renter_name}</span><small className="muted">#{r.id} · {timeAgo(r.created_at)}</small>
++            {r.purpose && <small className="muted">“{r.purpose}”</small>}</td>
+           <td data-label="Hours" className="num">{r.hours} h</td>
+           <td data-label="Rate" className="num">{bdt(r.locked_rate)}/hr</td>
+           <td className="right-align row-actions"><div className="hold-actions">

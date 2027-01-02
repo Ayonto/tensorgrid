@@ -1,0 +1,41 @@
+diff --git a/backend/routers/rentals.py b/backend/routers/rentals.py
+index 438080c..c35cb9f 100644
+--- a/backend/routers/rentals.py
++++ b/backend/routers/rentals.py
+@@ -160,6 +160,12 @@ def my_rentals(db: Session = Depends(get_db), user: User = Depends(get_current_u
+     return [_serialize(r, db) for r in rentals]
+ 
+ 
++@router.get("/summary", summary="My rentals in numbers")
++def my_summary(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
++    rentals = db.query(Rental).filter(Rental.renter_id == user.id).all()
++    return {"total": len(rentals), "active": sum(r.status == "active" for r in rentals)}
++
++
+ # ─────────────────── Host: pricing & requests ───────────────────
+ @router.get("/host/requests", response_model=list[RentalOut], summary="Pending rental requests (host)")
+ def host_requests(db: Session = Depends(get_db), host: User = Depends(require_host)):
+diff --git a/frontend/src/features/rentals/index.jsx b/frontend/src/features/rentals/index.jsx
+index e595bbe..8f83c1d 100644
+--- a/frontend/src/features/rentals/index.jsx
++++ b/frontend/src/features/rentals/index.jsx
+@@ -23,15 +23,16 @@ function MyRentals() {
+   const selected = params.get('rental')
+   const [booking, setBooking] = useState(useLocation().state?.booking)
+   const { holds, error: holdError } = useEscrow()
+-  const { data, error, reload } = useSnapshot(['/rentals', '/jobs'], 10000)
+-  const [rentals, jobs] = data || [[], []]
++  const { data, error, reload } = useSnapshot(['/rentals', '/jobs', '/rentals/summary'], 10000)
++  const [rentals, jobs, summary] = data || [[], []]
+   const confirmed = booking && rentals.some(r =>
+     r.id === booking.id && r.status === booking.status && r.hours === booking.hours)
+   const rows = rentals.filter(r => selected ? String(r.id) === selected : filter === 'all' || r.status === filter)
+   const filters = ['all', 'requested', 'active', 'completed', 'interrupted', 'cancelled']
+   return <div className="finance">
+     <div className="page-head">
+-      <div><h1>My rentals</h1><p>Reservations you've requested or used</p></div>
++      <div><h1>My rentals</h1><p>Reservations you've requested or used</p>
++        {summary && <p>{summary.total} rentals · {summary.active} active</p>}</div>
+       <div className="actions"><Link className="btn btn-outline btn-sm" to="/marketplace">Browse GPUs</Link></div>
+     </div>
+     {!selected && confirmed && <Alert kind="ok" onClose={() => setBooking(null)}>{booking.message}</Alert>}
