@@ -1,0 +1,1001 @@
+============================================================================================
+ERROR HANDLING AND DEPLOYMENT
+============================================================================================
+
+Error handling: what the project does when something goes wrong. Deployment: how the project
+runs on the internet and not only on your laptop.
+
+Checked with branch mehedi-modules-3-4, commit 11d1721. Most code here is from your
+features. Above each code box you can see who wrote it.
+
+============================================================================================
+1. The big idea of error handling
+============================================================================================
+
+An error can happen in four places. Each place has its own protection.
+
+* Where: Page (React)
+    What can go wrong: No internet, a wrong value, an old session
+    What we do: Show a red message. Keep the button disabled for a wrong value.
+
+* Where: API (FastAPI)
+    What can go wrong: A wrong input, a wrong user, a rule is broken
+    What we do: Stop with HTTPException, a number and a clear message.
+
+* Where: Database
+    What can go wrong: Two people change the same row, the same request comes twice
+    What we do: Locks, unique rules and rollback: all changes are saved, or none.
+
+* Where: Outside (shurjoPay, the host's computer)
+    What can go wrong: No answer, a strange answer, no GPU
+    What we do: Time limits, try again, and never trust the answer before checking it.
+
+Say in the viva: “We check errors in four places: the page, the API, the database and the
+outside services. The most important rule is for money: if anything fails, we undo
+everything, so no money is lost.”
+
+============================================================================================
+2. The error numbers in your features
+============================================================================================
+
+Every error has a number (the status code) and a message. 4xx means: the request has a
+problem. 5xx means: the server or an outside service has a problem.
+
+* Code: 400
+    Meaning: The payment details are wrong
+    Example in your code: shurjopay.py 115
+    The message: The shurjoPay order or amount does not match. No credit applied.
+
+* Code: 401
+    Meaning: Not signed in, or a wrong agent key
+    Example in your code: deps.py 65
+    The message: Please sign in.
+
+* Code: 402
+    Meaning: Not enough money
+    Example in your code: billing.py 66
+    The message: Insufficient balance. Need ৳5000.00, available ৳1000.00.
+
+* Code: 403
+    Meaning: Signed in, but not allowed
+    Example in your code: rentals.py 191
+    The message: You can only price your own nodes.
+
+* Code: 404
+    Meaning: It does not exist, or it is not yours
+    Example in your code: rentals.py 213
+    The message: Rental not found.
+
+* Code: 409
+    Meaning: The state has changed, or there is a conflict
+    Example in your code: rentals.py 111
+    The message: The price changed. Refresh the listing to review the new rate.
+
+* Code: 422
+    Meaning: The input has a wrong form
+    Example in your code: schemas.py 193
+    The message: amount: Input should be greater than or equal to 10
+
+* Code: 502
+    Meaning: shurjoPay did not answer correctly
+    Example in your code: shurjopay.py 43
+    The message: Could not reach shurjoPay Sandbox. Try again shortly.
+
+* Code: 503
+    Meaning: The payment settings are missing
+    Example in your code: shurjopay.py 48
+    The message: Check your sandbox settings in backend/.env and restart the API.
+
+* Code: 500
+    Meaning: A mistake in our code that nobody expected
+    Example in your code: FastAPI itself
+    The message: Internal Server Error
+
+401 or 403? 401 means “I do not know who you are”. 403 means “I know you, but you may not do
+this”. 422 or 409? 422 means “the value is wrong”. 409 means “the value is fine, but the
+situation does not allow it now”.
+
+Say in the viva: “422 comes automatically from Pydantic, because of the rules in schemas.py.
+For our own business rules I raise an HTTPException with 402, 403, 404 or 409.”
+
+============================================================================================
+3. The database: all or nothing
+============================================================================================
+
+A booking makes many changes: a new rental, a smaller balance, a bigger reserve, a new
+ledger row. They must all be saved together.
+
+[backend/billing.py · lines 25–33 (written by you)]
+
+      25 | def claim_request(db, user_id, request_id):
+      26 |     if not request_id:
+      27 |         return
+      28 |     db.add(BillingRequest(user_id=user_id, request_id=request_id))
+
+  -> The page sends its own random number (request_id) with a booking or a withdrawal. Save
+     it first.
+
+      29 | try:
+      30 |     db.flush()
+      31 | except IntegrityError:
+      32 |     db.rollback()
+      33 |     raise HTTPException(409, "Request already processed. Refresh to see the current balance.")
+
+  -> The database allows each number only once per user. If the same request comes twice,
+     the database gives an IntegrityError. We undo everything and answer 409. So a double
+     click cannot pay twice.
+
+[backend/billing.py · lines 64–70 (written by you)]
+
+      64 | def reserve_escrow(db, wallet, amount, *, reference, rental_id):
+      65 |     if amount <= 0 or wallet.balance < amount:
+      66 |         raise HTTPException(402, f"Insufficient balance. Need ৳{amount:.2f}, available ৳{wallet.balance:.2f}.")
+
+  -> Not enough money: stop with 402. At this moment the rental is already added, but not
+     committed.
+
+      67 | wallet.balance -= amount
+      68 | wallet.reserved += amount
+      69 | return record_txn(db, wallet, type="escrow", amount=-amount, status="held",
+      70 |                   reference=reference, rental_id=rental_id)
+
+  -> Enough money: move it from balance to reserved and write a ledger row.
+
+[backend/database.py · lines 34–39 (written by Shakibul)]
+
+      34 | def get_db():
+      35 |     db = SessionLocal()
+      36 |     try:
+      37 |         yield db
+
+  -> Every request gets its own database session.
+
+      38 | finally:
+      39 |     db.close()
+
+  -> finally always runs, also after an error. Closing a session without commit undoes all
+     its changes.
+
+[backend/billing.py · lines 158–164 (written by you)]
+
+     158 | def verify_hold(db, rental, wallet):
+     159 |     # Never use a different rental's funds to cover missing escrow.
+     160 |     holds = (db.query(Transaction).filter_by(wallet_id=wallet.id, rental_id=rental.id,
+     161 |                                              type="escrow", status="held").with_for_update().all())
+     162 |     if (not any(t.id == rental.escrow_txn_id for t in holds)
+
+  -> Before money moves at the end of a rental, find the money that was held for exactly
+     this rental.
+
+     163 |     or -sum(t.amount for t in holds) != rental.max_cost or wallet.reserved < rental.max_cost):
+     164 | raise HTTPException(409, "The rental's escrow is inconsistent. No funds were moved.")
+
+  -> If the numbers do not match, stop. It is better to do nothing than to move wrong money.
+
+I tested this: a booking of ৳5,000 with a balance of ৳1,000 gives 402. After that there are
+0 rentals, and the same request number can be used again.
+
+Say in the viva: “We commit only once, at the end. If an error happens before the commit,
+the session closes and the database undoes everything. So a failed booking leaves no rental
+and holds no money.”
+
+============================================================================================
+4. Payment errors: never trust, always verify
+============================================================================================
+
+shurjoPay is another company's server. It can be slow, closed, or send a strange answer.
+
+[backend/shurjopay.py · lines 35–43 (written by you)]
+
+      35 | try:
+      36 |     response = requests.post(API + path, json=body, headers=headers,
+      37 |                              timeout=(6, 20), allow_redirects=False)
+
+  -> Wait at most 6 seconds to connect and 20 seconds for the answer. Without a limit, our
+     server could wait forever.
+
+      38 | if response.status_code == 200:
+      39 |     return response.json()
+
+  -> Use the answer only if the code is 200.
+
+      40 | except (requests.RequestException, ValueError):
+      41 |     pass
+
+  -> No internet, or an answer that is not JSON: do not crash.
+
+      42 | # Never send authorization details, checkout URLs or raw provider errors to logs.
+      43 | raise HTTPException(502, "Could not reach shurjoPay Sandbox. Try again shortly.")
+
+  -> Give the user a simple message. Secret details do not go into the log or to the user.
+
+[backend/shurjopay.py · lines 154–164 (written by you)]
+
+     154 | payment.gateway_id, payment.status = gateway_id, "verified"
+     155 | try:
+     156 |     db.flush()  # unique gateway ID claimed before wallet and ledger writes
+
+  -> Save shurjoPay's payment number first. This number must be unique.
+
+     157 | except IntegrityError:
+     158 |     db.rollback()
+     159 |     raise HTTPException(409, "This payment has already been credited.")
+
+  -> If the same payment was used before, undo and answer 409. So one payment can never add
+     money twice.
+
+     160 | wallet = get_or_create_wallet(db, payment.user_id, lock=True)
+     161 | wallet.balance += amount
+     162 | record_txn(db, wallet, type="topup", amount=amount, status="verified",
+     163 |            reference="shurjoPay Sandbox · test payment", gateway_ref=order_id)
+     164 | db.commit()
+
+  -> Only now add the money, write the ledger row and commit.
+
+[backend/routers/wallet.py · lines 109–116 (written by you)]
+
+     109 | try:
+     110 |     status = shurjopay.reconcile(db, payment)
+     111 |     if status != "pending":
+     112 |         params["checkout"] = status
+
+  -> The user comes back from shurjoPay. Ask shurjoPay's server if the payment is real.
+
+     113 | except HTTPException:
+     114 |     db.rollback()  # keep pending for the owner's Check payment action
+
+  -> If that fails, the payment stays pending. Nothing is lost. The user can press Check
+     payment later.
+
+     115 | return RedirectResponse(config.FRONTEND_URL + "/wallet?" + urlencode(params), status_code=303,
+     116 |                         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+  -> The user always goes back to the Wallet page, never to an error page.
+
+Say in the viva: “I do not trust the browser, because a user can change the address. My
+server asks shurjoPay directly. If shurjoPay does not answer, the payment stays pending and
+the user can check it again.”
+
+============================================================================================
+5. The background check must never stop
+============================================================================================
+
+A small thread runs every 10 seconds. It marks silent nodes as offline and ends finished
+rentals.
+
+[backend/node_health.py · lines 97–106 (written by you and Shakibul)]
+
+      97 | while not stop.wait(report_every()):
+      98 |     db = SessionLocal()
+
+  -> Wait 10 seconds, then open a new database session.
+
+      99 | try:
+     100 |     mark_offline(db)
+     101 |     expire_jobs(db, datetime.utcnow())
+
+  -> Do the work.
+
+     102 | except Exception as e:  # noqa: BLE001 — a DB hiccup must not kill the watcher
+     103 |     print(f"[node health] check failed: {e}")
+     104 |     db.rollback()
+
+  -> If anything fails, for example the database is closed for a moment, print it, undo, and
+     continue. The next round tries again.
+
+     105 | finally:
+     106 |     db.close()
+
+  -> Always close the session.
+
+[backend/node_health.py · lines 78–85 (written by you)]
+
+      78 | for (rental_id,) in ids:
+      79 |     try:
+      80 |         rental, node = lock_rental(db, rental_id)
+      81 |         settle_if_due(db, rental, node, now)
+      82 |         db.commit()
+
+  -> End each rental separately, each with its own commit.
+
+      83 | except Exception:
+      84 |     db.rollback()
+      85 |     logging.exception("Failed to settle rental %s. Will retry on next pass.", rental_id)
+
+  -> If one rental has a problem, undo only that one, write it in the log, and go on with
+     the next one.
+
+Say in the viva: “One bad rental must not stop the others. So every rental has its own try
+and except, and the thread tries again every 10 seconds.”
+
+============================================================================================
+6. The page: turn errors into clear messages
+============================================================================================
+
+[frontend/src/core/api.js · lines 44–58 (written by Shakibul)]
+
+      44 | let res
+      45 | try {
+      46 |   res = await fetch(`/api${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+      47 | } catch {
+      48 |   throw new ApiError(0, errorMessage(null, 0))
+      49 | }
+
+  -> fetch fails only if there is no connection. Then show: “Cannot reach the server.”
+
+      51 | const data = await res.json().catch(() => null)
+
+  -> Read the answer as JSON. If it is not JSON, use null and do not crash.
+
+      52 | if (!res.ok) {
+      53 |   // the dev proxy answers 500/502/504 without a JSON body when the backend is down
+      54 |   if (res.status >= 500 && data === null) throw new ApiError(res.status, 'The server is not responding. Is the backend running?')
+
+  -> A server error without JSON: show “The server is not responding.”
+
+      55 | if (res.status === 401 && token) window.dispatchEvent(new Event('tg:session-ended'))
+
+  -> 401 with a token means that the session ended. Tell the whole app.
+
+      56 |   throw new ApiError(res.status, errorMessage(data, res.status))
+      57 | }
+      58 | return data
+
+  -> For every other error, throw an ApiError with the message. If all is fine, return the
+     data.
+
+[frontend/src/core/api.js · lines 24–36 (written by Shakibul)]
+
+      24 | function errorMessage(data, status) {
+      25 |   const d = data?.detail
+      26 |   if (typeof d === 'string') return d
+
+  -> Our own errors are already a sentence. Show it.
+
+      27 | if (Array.isArray(d)) {
+      28 |   // FastAPI 422: [{loc: ['body','phone'], msg: 'Value error, Enter a valid…'}]
+      29 |   return d.map((e) => {
+      30 |     const field = e.loc?.[e.loc.length - 1]
+      31 |     const msg = String(e.msg || '').replace(/^Value error, /, '')
+      32 |     return typeof field === 'string' ? `${field.replace(/_/g, ' ')}: ${msg}` : msg
+      33 |   }).join(' · ')
+      34 | }
+
+  -> A 422 error is a list. Change it to a sentence: the field name, then the problem.
+
+      35 | if (status === 0) return 'Cannot reach the server. Is the backend running?'
+      36 | return `Request failed (${status}).`
+
+  -> Otherwise, use a general message.
+
+[frontend/src/features/wallet/useSnapshot.js · lines 14–20 (written by you)]
+
+      14 | try {
+      15 |   const data = await Promise.all(urls.map(url => api(url)))
+      16 |   if (!closed) setState({ key, data })
+
+  -> Load all the data of the page together.
+
+      17 | } catch (e) {
+      18 |   if (!closed) setState(old => ({ key, data: old.key === key ? old.data : null, error: e.message }))
+      19 | }
+
+  -> If it fails, keep the old data on the screen and show the message beside it. So a short
+     network problem does not make the page empty.
+
+      20 | if (!closed && interval) timer = setTimeout(refresh, interval)
+
+  -> Try again after 15 seconds.
+
+[frontend/src/core/auth.jsx · lines 48–54 (written by Shakibul)]
+
+      48 | const ended = () => {
+      49 |   tokenStore.clear()
+      50 |   setUser(null)
+      51 |   setNotice('Your session has ended. Please sign in again.')
+      52 | }
+
+  -> The session ended: delete the token, sign the user out, and say why.
+
+      53 | window.addEventListener('tg:session-ended', ended)
+      54 | return () => window.removeEventListener('tg:session-ended', ended)
+
+  -> Listen for the message from api.js. Stop listening when the app closes.
+
+Say in the viva: “Every request goes through one function, api(). So all errors are handled
+in one place, and every page shows them in the same red Alert box.”
+
+============================================================================================
+7. The worker agent: the internet will fail
+============================================================================================
+
+The agent runs on the host's computer for many hours. It must survive a bad connection.
+
+[agent/agent.py · lines 134–141 (written by Shakibul)]
+
+     134 | def retry(operation, *args):
+     135 |     for attempt in range(3):
+     136 |         try:
+     137 |             return operation(*args)
+
+  -> Try the same work up to 3 times.
+
+     138 | except (OSError, ApiError) as exc:
+     139 |     if attempt == 2 or (isinstance(exc, ApiError) and exc.status < 500):
+     140 |         raise
+
+  -> Stop at once if the server said “no” (a code below 500), because asking again does not
+     help. Also stop after the third time.
+
+     141 | time.sleep(0.5 * (attempt + 1))
+
+  -> Wait 0.5 seconds, then 1 second, before the next try.
+
+[agent/agent.py · lines 381–387 (written by you)]
+
+     381 | except ApiError as e:
+     382 |     log(f"report refused: {e.detail}")
+     383 |     if e.status == 401:
+     384 |         stop.set()
+     385 |         return
+
+  -> The server refused the report. If it is 401, the key is wrong or was changed, so stop
+     the agent.
+
+     386 | except OSError as e:
+     387 |     log(f"platform unreachable ({getattr(e, 'reason', e)}); retrying")
+
+  -> No connection: write one line and try again at the next heartbeat.
+
+[agent/metrics.py · lines 22–29 (written by you)]
+
+      22 | exe = shutil.which(args[0])
+      23 | if not exe:
+      24 |     return None
+
+  -> The program nvidia-smi is not installed: return None.
+
+      25 | try:
+      26 |     out = subprocess.run([exe, *args[1:]], capture_output=True, text=True, timeout=10)
+      27 | except (OSError, subprocess.SubprocessError):
+      28 |     return None
+
+  -> It does not start, or takes longer than 10 seconds: return None, do not crash.
+
+      29 | return out.stdout if out.returncode == 0 and out.stdout.strip() else None
+
+  -> Use the text only if the program ended well.
+
+[agent/sandbox.py · lines 229–236 (written by Shakibul and you)]
+
+     229 | finally:
+     230 |     # Cancellation raises out of supervise. Collect any F3 events before cleanup.
+     231 |     if self.log.exists():
+     232 |         for line in self.log.read_text(encoding="utf-8").splitlines():
+
+  -> finally: read the list of blocked attempts, also if the job was stopped.
+
+     233 | try:
+     234 |     blocked.append(json.loads(line))
+     235 | except json.JSONDecodeError:
+     236 |     continue  # forced termination can leave a partial final line
+
+  -> The last line can be cut in the middle, if the job was killed. Skip only that line.
+
+Say in the viva: “The agent separates two kinds of errors. If the network fails, it tries
+again. If the server says no, it stops, because trying again cannot help.”
+
+============================================================================================
+8. The big picture of the deployment
+============================================================================================
+
+Browser → Vercel (website) → Render (API) → TiDB Cloud (database) Host's computer (agent) →
+Render (API)
+
+* Part: Website (React)
+    Where it runs: Vercel (https://tensorgrid-ten.vercel.app)
+    Why there: After the build, it is only files. Vercel sends them fast and gives HTTPS.
+
+* Part: API (FastAPI)
+    Where it runs: Render (https://tensorgrid-api.onrender.com/health), Singapore, free plan
+    Why there: Python must run all the time, because my background check is a thread in the
+      same program.
+
+* Part: Database
+    Where it runs: TiDB Cloud
+    Why there: It works like MySQL, is online, and the whole team shares it.
+
+* Part: Worker agent
+    Where it runs: The host's own computer
+    Why there: It must be beside the GPU. We do not deploy it. The host downloads it as a
+      ZIP.
+
+* Part: Payments
+    Where it runs: shurjoPay Sandbox
+    Why there: Test money only.
+
+What happens when you open the Wallet page
+------------------------------------------
+
+  1. The browser gets the website files from Vercel.
+  2. The page asks for /api/wallet on Vercel.
+  3. Vercel removes /api and sends the request to Render.
+  4. FastAPI checks the token and reads the wallet from TiDB.
+  5. The answer goes back the same way.
+
+Say in the viva: “The website is on Vercel, the API is on Render, and the database is TiDB
+Cloud. Vercel sends every /api request to Render, so the browser talks to only one address.”
+
+============================================================================================
+9. render.yaml: how the API starts
+============================================================================================
+
+This file tells Render how to build and run our API.
+
+[render.yaml · lines 1–27 (written by Shakibul)]
+
+       1 | services:
+       2 |   - type: web
+       3 |     name: tensorgrid-api
+       4 |     runtime: python
+       5 |     plan: free
+       6 |     region: singapore
+
+  -> One web service with Python, on the free plan, in Singapore, which is near us and near
+     the database.
+
+       7 | # Use the repository root so the host dashboard can package agent/ for download.
+       8 | buildCommand: python -m pip install -r backend/requirements.txt
+
+  -> Build: install the packages from requirements.txt. We use the main folder, because the
+     API also packs the agent folder into a ZIP for hosts.
+
+       9 | startCommand: python -m uvicorn main:app --app-dir backend --host 0.0.0.0 --port $PORT --workers 1 --no-access-log
+
+  -> Start: run FastAPI with uvicorn. 0.0.0.0 means: accept requests from outside. Render
+     gives the port in $PORT. --workers 1 starts one process, so there is only one
+     background check.
+
+      10 | healthCheckPath: /health
+
+  -> Render opens this address to see if the API is alive.
+
+      11 | autoDeployTrigger: "off"
+
+  -> A new push to GitHub does not deploy by itself. Somebody must start the deploy in
+     Render.
+
+      12 | envVars:
+      13 |   - key: DATABASE_URL
+      14 |     sync: false
+      15 |   - key: DB_SSL
+      16 |     value: "true"
+
+  -> Settings. sync: false means: the value is secret and not in the file. We type it in the
+     Render website.
+
+      17 | - key: DEV_LOGIN
+      18 |   value: "false"
+
+  -> Sign-in without Google is only for local work, so it is off here.
+
+      19 | - key: GOOGLE_CLIENT_ID
+      20 |   sync: false
+      21 | - key: GOOGLE_CLIENT_SECRET
+      22 |   sync: false
+      23 | - key: GEMINI_API_KEY
+      24 |   sync: false
+
+  -> The Google and Gemini keys are secret too.
+
+      25 | # Hosted browser origin and sandbox return URL. Local Vite uses backend/.env.
+      26 | - key: FRONTEND_URL
+      27 |   value: https://tensorgrid-ten.vercel.app
+
+  -> The address of our website. The API allows this website, and shurjoPay sends the user
+     back to it.
+
+Say in the viva: “render.yaml has the build command, the start command, the health check and
+the names of the settings. The secret values are not in Git. They are only in the Render
+dashboard.”
+
+============================================================================================
+10. vercel.json: how the website finds the API
+============================================================================================
+
+[frontend/vercel.json · lines 3–21 (written by Shakibul)]
+
+       3 | "framework": "vite",
+       4 | "build": {
+       5 |   "env": {
+       6 |     "VITE_WORKER_API_URL": "https://tensorgrid-api.onrender.com"
+       7 |   }
+       8 | },
+
+  -> It is a Vite project. At build time, put Render's address into the page, for the
+     command that a host copies for the agent.
+
+       9 | "headers": [
+      10 |   {
+      11 |     "source": "/api/:path*",
+      12 |     "headers": [
+      13 |       { "key": "Cache-Control", "value": "private, no-store" },
+      14 |       { "key": "Vercel-CDN-Cache-Control", "value": "no-store" }
+      15 |     ]
+      16 |   }
+      17 | ],
+
+  -> Never save API answers in a cache. They are private, for example your balance.
+
+      18 | "rewrites": [
+      19 |   { "source": "/api/:path*", "destination": "https://tensorgrid-api.onrender.com/:path*" },
+
+  -> Rewrite: /api/wallet on Vercel becomes /wallet on Render. The browser does not see
+     this.
+
+      20 |   { "source": "/(.*)", "destination": "/index.html" }
+      21 | ]
+
+  -> Every other address gives index.html. React then shows the right page. Without this
+     line, a refresh on /wallet gives 404. This rule must be last.
+
+The same job on your laptop
+---------------------------
+
+[frontend/vite.config.js · lines 12–19 (written by Shakibul)]
+
+      12 | port: FRONTEND_PORT,
+      13 | strictPort: true,
+
+  -> The local website runs on port 5173.
+
+      14 | proxy: {
+      15 |   '/api': {
+      16 |     target: `http://127.0.0.1:${BACKEND_PORT}`,
+      17 |     rewrite: (p) => p.replace(/^\/api/, ''),
+      18 |   },
+      19 | },
+
+  -> The same idea as the rewrite: /api goes to FastAPI on port 8000. So the React code is
+     the same at home and online.
+
+Say in the viva: “The React code always calls /api. On my laptop Vite forwards it, and
+online Vercel forwards it. So the same code works in both places, and there is no CORS
+problem.”
+
+============================================================================================
+11. Code that changes when it is online
+============================================================================================
+
+[backend/config.py · lines 8–18 (written by Shakibul)]
+
+       8 | ON_RENDER = os.getenv("RENDER") == "true"
+
+  -> Render sets RENDER=true by itself. So the code knows that it is online.
+
+      18 | DEV_LOGIN: bool = not ON_RENDER and os.getenv("DEV_LOGIN", "false").strip().lower() in ("1", "true", "yes", "on")
+
+  -> The easy developer sign-in can never work on Render, even if somebody writes
+     DEV_LOGIN=true there.
+
+[backend/main.py · lines 19–33 (written by Shakibul and you and Junaed)]
+
+      19 | Base.metadata.create_all(bind=engine)
+
+  -> At the start, make the tables that do not exist yet. It does not add a new column to an
+     old table.
+
+      30 | app.add_middleware(
+      31 |     CORSMiddleware, allow_origins=[FRONTEND_URL] if ON_RENDER else ["*"],
+      32 |     allow_methods=["*"], allow_headers=["*"],
+      33 | )
+
+  -> CORS: online, only our own website may call the API from a browser. Locally, every
+     address is allowed.
+
+[backend/database.py · lines 9–27 (written by Shakibul)]
+
+       9 | if not DATABASE_URL:
+      10 |     raise RuntimeError(
+      11 |         "DATABASE_URL is not set. Copy .env.example to .env and fill in your "
+      12 |         "TiDB Cloud connection string."
+      13 |     )
+
+  -> No database address? Stop at once with a clear message. It is better to fail at the
+     start than later.
+
+      15 | _connect_args: dict = {}
+      16 | if DB_SSL:
+      17 |     # An SSL context verifies both the hostname and the certificate chain,
+      18 |     # including when TiDB uses a publicly trusted CA and DB_SSL_CA is unset.
+      19 |     _connect_args["ssl"] = ssl.create_default_context(cafile=DB_SSL_CA)
+
+  -> Use a safe connection (TLS) to the database and check its certificate.
+
+      21 | engine = create_engine(
+      22 |     DATABASE_URL,
+      23 |     connect_args=_connect_args,
+      24 |     pool_pre_ping=True,
+      25 |     pool_recycle=280,
+      26 |     echo=False,
+      27 | )
+
+  -> pool_pre_ping tests an old connection before using it. pool_recycle makes a new one
+     after 280 seconds. So a closed connection does not give an error to the user.
+
+[backend/deps.py · lines 46–48 (written by Shakibul)]
+
+      46 | # Local and hosted instances can use the same database.
+      47 | if sess.method == "dev" and not DEV_LOGIN:
+      48 |     raise HTTPException(status_code=401, detail="Please sign in with Google.")
+
+  -> The laptop and the online API can share one database. This stops a developer session
+     from the laptop from working online.
+
+What your own features need online
+----------------------------------
+
+* Feature: F3, F5
+    What it needs: The agent command must have Render's address (VITE_WORKER_API_URL, api.js
+      line 7). The files of a job go directly to Render.
+
+* Feature: F5
+    What it needs: One API process (--workers 1), because the offline check is a thread.
+
+* Feature: F7
+    What it needs: FRONTEND_URL must be https, or payments are off (shurjopay.py lines
+      23–26).
+
+* Feature: F11
+    What it needs: A real database with row locks (FOR UPDATE), so two people cannot book
+      one GPU.
+
+Say in the viva: “The same code runs on my laptop and online. Only the settings are
+different, and they come from environment variables.”
+
+============================================================================================
+12. How we deploy a new version
+============================================================================================
+
+* Step: 1
+    API on Render: Run the tests on the laptop.
+    Website on Vercel: Run npm run build to see if it builds.
+
+* Step: 2
+    API on Render: Push the code to GitHub.
+    Website on Vercel: Open the frontend folder.
+
+* Step: 3
+    API on Render: Start the deploy in the Render dashboard. It is not automatic.
+    Website on Vercel: Run npx vercel deploy --prod.
+
+* Step: 4
+    API on Render: Render installs the packages and starts uvicorn.
+    Website on Vercel: Vercel builds the files and publishes them.
+
+* Step: 5
+    API on Render: Render opens /health.
+    Website on Vercel: Open /api/health (https://tensorgrid-ten.vercel.app/api/health). It
+      tests Vercel and Render together.
+
+Deploy the API first if the website needs a new API route.
+
+I checked the public site on 2 January 2027: the website and /api/health work. The online
+API has the same 96 addresses and rules as your code. Developer sign-in is off. Another
+website gets no CORS permission.
+
+Who did it: Shakibul wrote render.yaml and vercel.json on 19 December. Say this honestly:
+“Shakibul prepared the deployment files. I can explain them, and I can show what my wallet,
+rental and telemetry features need from them.”
+
+============================================================================================
+13. Weak points: say them before the teacher does
+============================================================================================
+
+An honest answer with a solution gives a better impression than “everything is perfect”.
+
+* Weak point: The free plan sleeps
+    What it means: After 15 minutes without requests, Render stops the API. The next request
+      waits about one minute. While a host's agent sends heartbeats, it stays awake.
+    How to make it better: Use a paid plan.
+
+* Weak point: While it sleeps, the background check does not run
+    What it means: After the start, it ends the old rentals. The money is still right,
+      because it counts only to the last real GPU report.
+    How to make it better: Use a paid plan, or a separate worker.
+
+* Weak point: An unexpected error (500)
+    What it means: The real reason is only in the server log. The page says “The server is
+      not responding”, which is not exact.
+    How to make it better: Add a global error handler. See the next part.
+
+* Weak point: A mistake inside a React page
+    What it means: We have no error boundary, so the page can become white.
+    How to make it better: Add an ErrorBoundary component.
+
+* Weak point: /health does not test the database
+    What it means: It only shows that the API runs.
+    How to make it better: Add /health/db. See the next part.
+
+* Weak point: Tests and deploys are started by hand
+    What it means: Somebody can forget the tests.
+    How to make it better: Use GitHub Actions to run the tests on each push.
+
+* Weak point: No migration tool
+    What it means: create_all does not add columns.
+    How to make it better: Use Alembic.
+
+Sleep time: Render documentation, “Deploy for Free” (https://render.com/docs/free).
+
+============================================================================================
+14. Two changes the teacher may ask for
+============================================================================================
+
+Both are in backend/main.py. With each change, all backend tests pass.
+
+“Show a clear message for every unexpected error.”
+--------------------------------------------------
+
+This is a global error handler. It catches every error that no other code caught.
+
+1. backend/main.py · add after line 8
+       8 |   from fastapi.middleware.cors import CORSMiddleware
+         | + from fastapi.responses import JSONResponse
+
+  -> Import the class for a JSON answer.
+
+2. backend/main.py · add after line 46
+      45 |   app.include_router(drive_workspaces.router)
+         | + @app.exception_handler(Exception)
+         | + def unexpected_error(request, error):
+         | +     return JSONResponse(status_code=500, content={"detail": "Something went wrong on our side. Please try again."})
+
+  -> Exception means: every error that we did not expect. The user gets a clear sentence
+     with code 500. The real error still goes to the server log. The page shows the sentence
+     by itself, because api.js line 26 reads detail.
+
+Test it: Write 1 / 0 in the first line of get_wallet and open the Wallet page. You see the
+new message. Then delete 1 / 0. Other errors, such as 401 and 404, do not change.
+
+“Make a health check for the database.”
+---------------------------------------
+
+A new address that asks the database a tiny question. /health stays as it is, because Render
+uses it.
+
+1. backend/main.py · change line 7
+       7 | − from fastapi import FastAPI
+         | + from fastapi import Depends, FastAPI, HTTPException
+
+  -> Depends and HTTPException are needed below.
+
+2. backend/main.py · add after line 8
+       8 |   from fastapi.middleware.cors import CORSMiddleware
+         | + from sqlalchemy import text
+         | + from sqlalchemy.exc import SQLAlchemyError
+
+  -> text is for a small SQL sentence. SQLAlchemyError is every database error.
+
+3. backend/main.py · change line 11
+      11 | − from database import Base, engine
+         | + from database import Base, engine, get_db
+
+  -> get_db gives a database session.
+
+4. backend/main.py · add after line 66
+      64 |       return {"status": "ok"}
+         | + @app.get("/health/db", tags=["meta"])
+         | + def health_db(db=Depends(get_db)):
+         | +     try:
+         | +         db.execute(text("SELECT 1"))
+         | +     except SQLAlchemyError:
+         | +         raise HTTPException(503, "The database is not reachable.")
+         | +     return {"database": "ok"}
+
+  -> SELECT 1 is the smallest question. If it works, the database is alive. If not, answer
+     503: “not available now”.
+
+Test it: Open http://localhost:8000/health/db: you see {"database": "ok"}. I also tested a
+broken database: it gives 503, and /health still gives 200.
+
+============================================================================================
+15. Viva questions (18)
+============================================================================================
+
+Say your answer aloud, then read this one.
+
+1. What is the difference between 401 and 403?
+
+  -> 401: we do not know who you are, so sign in. 403: we know you, but you have no
+     permission, for example to price another host's node.
+
+2. What happens if the internet stops during a booking?
+
+  -> There are two cases. If the request did not arrive, nothing happened. If it arrived,
+     the booking is complete, because we save everything in one commit. The user opens My
+     Rentals to see it.
+
+3. What happens if the user clicks twice?
+
+  -> The button is disabled while the request runs. If two requests still arrive, the second
+     one gets 409, because the node is already rented, or because the same request_id was
+     used.
+
+4. What is a rollback?
+
+  -> It undoes all changes that are not committed. So we never have half a booking.
+
+5. Why do you not have try/except in every function?
+
+  -> FastAPI changes an HTTPException into a clear answer by itself, and get_db always
+     closes the session. I use try only where I can do something useful, such as a retry or
+     a better message.
+
+6. What if shurjoPay is down?
+
+  -> The user gets 502 with “Try again shortly”. No money is added. If the payment was
+     already made, it stays pending, and “Check payment” asks again.
+
+7. What if the host's computer loses power?
+
+  -> No heartbeat arrives. After 30 seconds the node is offline, the rental ends as
+     interrupted, the researcher pays only to the last real report, and the rest comes back.
+
+8. Why is validation in the page and in the API?
+
+  -> The page helps the user quickly. The API is the real protection, because anyone can
+     call it without the page.
+
+9. Where can you see the errors of the online API?
+
+  -> In the Logs page of the Render dashboard. Our background check also writes its errors
+     there.
+
+10. Why two services, Vercel and Render?
+
+  -> The website is only files, so Vercel is a good place. The API needs Python that runs
+     all the time, with my background thread, so it is on Render.
+
+11. What is an environment variable?
+
+  -> A setting outside the code, for example the database address. So the same code works on
+     my laptop and online, and the secrets are not in Git.
+
+12. How do you keep secrets safe?
+
+  -> Locally they are in backend/.env, which Git ignores. Online they are in the Render
+     dashboard. In render.yaml they have sync: false.
+
+13. What is CORS, and why do you not have a problem with it?
+
+  -> A browser blocks a page that calls another address without permission. Our page calls
+     its own address, /api, and Vercel forwards it. So for the browser it is the same
+     address.
+
+14. Why is the first request sometimes slow?
+
+  -> The free plan of Render sleeps after 15 minutes without requests. Waking up takes about
+     one minute.
+
+15. Why --workers 1?
+
+  -> The offline check is a thread inside the API. Two processes would run it twice. The
+     database locks would still protect the money, but it is extra work.
+
+16. How do you know that the deploy worked?
+
+  -> I open /api/health on the website's address. If it says ok, then Vercel and Render both
+     work. Then I sign in and open one page, to test the database.
+
+17. What is different between local and online?
+
+  -> Local: Vite, port 8000, developer sign-in, often SQLite. Online: Vercel, Render, only
+     Google sign-in, TiDB with TLS.
+
+18. Is real money used?
+
+  -> No. It is the shurjoPay sandbox. Its address is fixed in shurjopay.py line 15, so the
+     code cannot call the real payment system by mistake.
+
+Made with AI for study before the exam. AI help and outside notes are not allowed in the
+exam, so move this folder off your laptop first.
