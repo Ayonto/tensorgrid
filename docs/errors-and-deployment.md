@@ -1,5 +1,7 @@
 # Error handling and deployment
 
+**[Open the HTML page](https://htmlpreview.github.io/?https://github.com/Ayonto/tensorgrid/blob/mehedi-errors-text/docs/errors-and-deployment.html)** · [HTML file](errors-and-deployment.html) · [Text version](errors-and-deployment.txt)
+
 Error handling: what the project does when something goes wrong. Deployment: how the project runs on the internet and not only on your laptop.
 
 Checked with branch `mehedi-modules-3-4`, commit `11d1721`. Most code here is from your features. Above each code box you can see who wrote it.
